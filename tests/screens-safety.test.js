@@ -1,43 +1,8 @@
-// Carrega public/app.js com um DOM mínimo para testar o HTML gerado e o encerramento de sessão.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { readFileSync } = require('node:fs');
-const path = require('node:path');
-const vm = require('node:vm');
+const { loadApp } = require('./load-app');
 
-const source = readFileSync(path.resolve(__dirname, '../public/app.js'), 'utf8');
 const attack = '<img src=x onerror=alert(1)>';
-
-function loadApp(responses = {}) {
-  const elements = {};
-  const events = { reloads: 0, resets: 0, requests: [] };
-  const element = () => ({
-    innerHTML: '', textContent: '', value: '', dataset: {},
-    classList: { add() {}, remove() {}, toggle() {} },
-    setAttribute() {}, appendChild() {}, remove() {},
-    reset() { events.resets += 1; }
-  });
-  const context = vm.createContext({
-    document: {
-      addEventListener() {},
-      querySelector: selector => (elements[selector] ||= element()),
-      querySelectorAll: () => [],
-      createElement: element,
-      documentElement: element()
-    },
-    location: { reload() { events.reloads += 1; } },
-    sessionStorage: { setItem() {}, getItem: () => null, removeItem() {} },
-    setTimeout() {},
-    Intl,
-    fetch: async url => {
-      events.requests.push(url);
-      const { status = 200, body = [] } = responses[url] || {};
-      return { status, ok: status < 400, json: async () => body };
-    }
-  });
-  vm.runInContext(source, context);
-  return { run: code => vm.runInContext(code, context), elements, events };
-}
 
 test('datas só são exibidas quando têm o formato esperado', () => {
   const { run } = loadApp();

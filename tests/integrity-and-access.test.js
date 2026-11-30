@@ -1,53 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
-const { mkdtemp, readFile, rm } = require('node:fs/promises');
-const { tmpdir } = require('node:os');
-const net = require('node:net');
-const path = require('node:path');
-
-async function startServer(t) {
-  const dataDir = await mkdtemp(path.join(tmpdir(), 'sentinela-integrity-test-'));
-  const listener = net.createServer();
-  await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve));
-  const port = listener.address().port;
-  await new Promise(resolve => listener.close(resolve));
-  const base = `http://127.0.0.1:${port}`;
-  const child = spawn(process.execPath, ['server.js'], {
-    cwd: path.resolve(__dirname, '..'),
-    env: { ...process.env, PORT: String(port), SENTINELA_DATA_DIR: dataDir, SESSION_SECRET: 'integrity-test-only-secret' },
-    stdio: 'ignore'
-  });
-  t.after(async () => {
-    if (child.exitCode === null) {
-      child.kill('SIGTERM');
-      await new Promise(resolve => child.once('exit', resolve));
-    }
-    await rm(dataDir, { recursive: true, force: true });
-  });
-
-  let ready = false;
-  for (let i = 0; i < 100; i++) {
-    try {
-      ready = (await fetch(`${base}/api/doctors`)).ok;
-      if (ready) break;
-    } catch {}
-    await new Promise(resolve => setTimeout(resolve, 100));
-  }
-  assert.ok(ready, 'Servidor de testes deve iniciar');
-
-  async function request(url, { method = 'GET', body, cookie } = {}) {
-    const response = await fetch(`${base}${url}`, {
-      method,
-      headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(cookie ? { Cookie: cookie } : {}) },
-      body: body ? JSON.stringify(body) : undefined
-    });
-    return { status: response.status, data: await response.json(), cookie: response.headers.get('set-cookie')?.split(';')[0] };
-  }
-  const login = async username => (await request('/api/auth/professional-login', { method: 'POST', body: { username, password: '123456' } })).cookie;
-  const readDb = async () => JSON.parse(await readFile(path.join(dataDir, 'db.json'), 'utf8'));
-  return { request, login, readDb };
-}
+const { startServer, cpf, day } = require('./helpers');
 
 test('gravações simultâneas não apagam dados', async t => {
   const { request, login, readDb } = await startServer(t);
@@ -75,7 +28,7 @@ test('gravações simultâneas não apagam dados', async t => {
     const creating = newProfessional('DURANTE');
     await new Promise(resolve => setTimeout(resolve, 5));
     const patients = await Promise.all([1, 2, 3].map(i => request('/api/patients', {
-      method: 'POST', cookie: admin, body: { name: `Paciente ${i}`, cpf: `1000000000${i}` }
+      method: 'POST', cookie: admin, body: { name: `Paciente ${i}`, cpf: cpf(i) }
     })));
     await creating;
     const stored = (await readDb()).patients.map(p => p.id);
@@ -117,8 +70,8 @@ test('status de cirurgia aceita apenas os valores do fluxo', async t => {
   const { request, login, readDb } = await startServer(t);
   const admin = await login('ADMIN');
   const doctor = await login('MEDICO');
-  const patient = await request('/api/patients', { method: 'POST', cookie: admin, body: { name: 'Paciente Cirurgia', cpf: '20000000001' } });
-  const surgery = await request('/api/surgery-requests', { method: 'POST', cookie: doctor, body: { patientId: patient.data.id, doctorId: 'doc-andre' } });
+  const patient = await request('/api/patients', { method: 'POST', cookie: admin, body: { name: 'Paciente Cirurgia', cpf: cpf(20) } });
+  const surgery = await request('/api/surgery-requests', { method: 'POST', cookie: doctor, body: { patientId: patient.data.id, doctorId: 'doc-andre', preferredDate: day(5) } });
   const patch = status => request(`/api/surgery-requests/${surgery.data.id}/status`, { method: 'PATCH', cookie: doctor, body: { status } });
 
   for (const invalid of ['<img src=x onerror=alert(1)>', 'qualquer', '', undefined]) {

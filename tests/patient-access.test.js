@@ -68,7 +68,7 @@ test('cadastro hospitalar é exclusivo de Atendimento e Admin', async t => {
   }
 
   const payload = {
-    name: 'Pessoa Teste', cpf: '123.456.789-01', birthDate: '2000-01-15',
+    name: 'Pessoa Teste', cpf: '123.456.789-09', birthDate: '2000-01-15',
     gender: 'nao_informado', phone: '(61) 99999-1234', email: 'teste@example.com',
     cep: '72800-000', state: 'GO', city: 'Valparaíso de Goiás'
   };
@@ -89,7 +89,7 @@ test('cadastro hospitalar é exclusivo de Atendimento e Admin', async t => {
   const created = await request('/api/patients', { method: 'POST', body: payload, cookie: staff });
   assert.equal(created.status, 201);
   assert.equal(created.data.name, payload.name);
-  assert.equal(created.data.cpf, '12345678901');
+  assert.equal(created.data.cpf, '12345678909');
   assert.equal(created.data.passwordHash, undefined);
   assert.ok(created.data.createdBy);
 
@@ -108,7 +108,7 @@ test('cadastro hospitalar é exclusivo de Atendimento e Admin', async t => {
 
   const createdByAdmin = await request('/api/patients', {
     method: 'POST', cookie: admin,
-    body: { name: 'Outra Pessoa Teste', cpf: '987.654.321-09' }
+    body: { name: 'Outra Pessoa Teste', cpf: '987.654.321-00' }
   });
   assert.equal(createdByAdmin.status, 201);
 
