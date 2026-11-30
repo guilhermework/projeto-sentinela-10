@@ -12,12 +12,14 @@ const state = {
   queue: [],
   triage: [],
   prescriptions: [],
-  stats: null,
-  notifications: []
+  stats: null
 };
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+
+const TIME_SLOTS = ['08:00','08:30','09:00','09:30','10:00','10:30','11:00','11:30','14:00','14:30','15:00','15:30','16:00','16:30'];
+const DONATION_TIMES = ['08:00','09:00','10:00','14:00','15:00','16:00'];
 
 const ICONS = {
   home: '<path d="M3 11.5 12 4l9 7.5"/><path d="M5 10v10h14V10"/><path d="M9 20v-6h6v6"/>',
@@ -69,8 +71,7 @@ function applyIcons(root = document) {
   });
   $$('[data-icon-button]', root).forEach(el => {
     const name = el.getAttribute('data-icon-button');
-    const extra = el.querySelector('.notification-dot')?.outerHTML || '';
-    el.innerHTML = icon(name) + extra;
+    el.innerHTML = icon(name);
   });
 }
 
@@ -81,6 +82,11 @@ function esc(value = '') {
 function formatDate(date) {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date || '');
   return match ? `${match[3]}/${match[2]}/${match[1]}` : '—';
+}
+
+// Data de hoje ("AAAA-MM-DD") no fuso do hospital, o mesmo usado pelo servidor.
+function today() {
+  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo' }).format(new Date());
 }
 
 function formatDateTime(iso) {
@@ -163,6 +169,19 @@ function closeModal() {
   $('#modal-body').innerHTML = '';
 }
 
+async function run(task) {
+  try { await task(); } catch (err) { toast(err.message, 'error'); }
+}
+
+// Evita registros duplicados por clique repetido e mostra o erro devolvido pelo servidor.
+async function submitOnce(form, task) {
+  const button = form.querySelector('button[type="submit"]');
+  if (button?.disabled) return;
+  if (button) button.disabled = true;
+  await run(task);
+  if (button) button.disabled = false;
+}
+
 function initials(name = 'HMV') {
   return name.split(/\s+/).filter(Boolean).slice(0,2).map(x => x[0]).join('').toUpperCase();
 }
@@ -194,7 +213,7 @@ function resetToLogin(notice) {
 
 const menuByRole = {
   medico: [
-    ['doctor-home','Visão geral','home'], ['doctor-agenda','Agenda de consultas','calendar'], ['patients','Pacientes','users'],
+    ['doctor-home','Visão geral','home'], ['doctor-queue','Fila de pacientes','users'], ['doctor-agenda','Agenda de consultas','calendar'], ['patients','Pacientes','users'],
     ['doctor-triage','Triagem','activity'], ['doctor-prescriptions','Prescrições','file'], ['doctor-exams','Exames','flask'],
     ['doctor-surgeries','Cirurgias','scissors'], ['request-material','Solicitar material','clipboard']
   ],
@@ -203,7 +222,8 @@ const menuByRole = {
     ['request-material','Solicitar material','clipboard']
   ],
   atendimento: [
-    ['service-home','Fila de pacientes','users'], ['service-patients','Cadastrar pacientes','plus'], ['service-new','Novo atendimento','clipboard'], ['service-calls','Chamada / TV','tv'],
+    ['service-home','Fila de pacientes','users'], ['service-patients','Cadastrar pacientes','plus'], ['service-new','Novo atendimento','clipboard'], ['service-appointments','Consultas','calendar'],
+    ['service-donations','Doação de sangue','heart'], ['service-calls','Chamada / TV','tv'],
     ['request-material','Solicitar material','clipboard']
   ],
   almoxarifado: [
@@ -213,8 +233,10 @@ const menuByRole = {
   ],
   admin: [
     ['admin-home','Dashboard','home'], ['admin-patients','Pacientes','users'], ['admin-professionals','Profissionais','user'], ['admin-appointments','Consultas','calendar'],
-    ['admin-exams','Exames','flask'], ['admin-surgeries','Cirurgias','scissors'], ['admin-queue','Fila hospitalar','activity'],
-    ['inventory-home','Almoxarifado','clipboard'], ['admin-audit','Logs','file']
+    ['admin-exams','Exames','flask'], ['admin-surgeries','Cirurgias','scissors'], ['admin-donations','Doação de sangue','heart'], ['admin-queue','Fila hospitalar','activity'],
+    ['inventory-home','Almoxarifado','clipboard'], ['inventory-stock','Estoque','clipboard'], ['inventory-entry','Entrada de materiais','plus'],
+    ['inventory-exit','Saída de materiais','arrow-left'], ['inventory-requests','Solicitações','file'], ['inventory-suppliers','Fornecedores','users'],
+    ['inventory-history','Histórico do estoque','clock'], ['admin-audit','Logs','file']
   ]
 };
 
@@ -247,7 +269,9 @@ async function navigate(view) {
   $('#mobile-overlay').classList.add('hidden');
   $('#main-content').innerHTML = `<div class="page-stack"><div class="skeleton" style="height:120px"></div><div class="skeleton" style="height:260px"></div></div>`;
   const renderers = {
+    profile: renderProfile,
     'doctor-home': renderDoctorHome,
+    'doctor-queue': renderDoctorQueue,
     'doctor-agenda': renderDoctorAgenda,
     patients: renderPatients,
     'doctor-triage': renderDoctorTriage,
@@ -261,6 +285,9 @@ async function navigate(view) {
     'service-patients': renderPatients,
     'service-new': renderServiceNew,
     'service-calls': renderServiceCalls,
+    'service-appointments': renderAppointmentsDesk,
+    'service-donations': renderDonations,
+    'admin-donations': renderDonations,
     'request-material': renderMaterialRequest,
     'inventory-home': renderInventoryHome,
     'inventory-stock': renderInventoryStock,
@@ -272,7 +299,7 @@ async function navigate(view) {
     'admin-home': renderAdminHome,
     'admin-patients': renderAdminPatients,
     'admin-professionals': renderAdminProfessionals,
-    'admin-appointments': renderAdminAppointments,
+    'admin-appointments': renderAppointmentsDesk,
     'admin-exams': renderAdminExams,
     'admin-surgeries': renderAdminSurgeries,
     'admin-queue': renderAdminQueue,
@@ -294,201 +321,129 @@ function emptyState(title, text, actionHtml = '') {
   return `<div class="empty-state"><h3>${esc(title)}</h3><p>${esc(text)}</p>${actionHtml}</div>`;
 }
 
-async function loadPatientData() {
-  const [appointments, examBookings, surgeries, donations, prescriptions, results] = await Promise.all([
-    api('/api/appointments'), api('/api/exam-bookings'), api('/api/surgery-requests'), api('/api/blood-donations'), api('/api/prescriptions'), api('/api/results')
-  ]);
-  Object.assign(state, { appointments, examBookings, surgeries, donations, prescriptions, results });
+function patientOptions() {
+  return `<option value="">Selecione</option>${state.patients.map(p => `<option value="${esc(p.id)}">${esc(p.name)} — ${esc(maskCpf(p.cpf))}</option>`).join('')}`;
 }
 
-async function renderPatientHome() {
-  setPageTitle('Início', 'Portal do Paciente');
-  await loadPatientData();
-  const upcoming = [...state.appointments].filter(a => a.status !== 'cancelada').sort((a,b) => `${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`))[0];
-  const nextExam = [...state.examBookings].filter(x => x.status !== 'cancelada').sort((a,b) => `${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`))[0];
-  $('#main-content').innerHTML = `
-    <div class="page-stack">
-      <div class="page-head"><div><h2>Olá, ${esc((state.user.name || '').split(' ')[0] || 'paciente')}</h2><p>Acompanhe seus próximos atendimentos e serviços do HMV.</p></div></div>
-      <div class="stats-grid">
-        ${statCard('Consultas agendadas', state.appointments.filter(a => a.status !== 'cancelada').length, 'calendar')}
-        ${statCard('Exames', state.examBookings.length, 'flask')}
-        ${statCard('Cirurgias em avaliação', state.surgeries.filter(x => !['concluida','cancelada'].includes(x.status)).length, 'scissors')}
-        ${statCard('Receitas', state.prescriptions.length, 'file')}
-      </div>
-      <div class="dashboard-grid">
-        <section class="panel">
-          <div class="panel-head"><div><h3>Próximos atendimentos</h3><p>Consultas e exames que estão mais próximos.</p></div></div>
-          <div class="panel-body">
-            ${upcoming ? `<div class="service-item"><div><h3>${esc(upcoming.doctor?.specialty || 'Consulta')}</h3><p>${esc(upcoming.doctor?.name || '')} • ${formatDate(upcoming.date)} às ${esc(upcoming.time)}</p></div><span class="badge green">${esc(statusLabel(upcoming.status))}</span></div>` : emptyState('Nenhuma consulta agendada','Quando você marcar uma consulta, ela aparecerá aqui.')}
-            ${nextExam ? `<div class="service-item" style="margin-top:10px"><div><h3>${esc(nextExam.exam?.name || 'Exame')}</h3><p>${formatDate(nextExam.date)} às ${esc(nextExam.time || '—')}</p></div><span class="badge ${badgeForStatus(nextExam.status)}">${esc(statusLabel(nextExam.status))}</span></div>` : ''}
-          </div>
-        </section>
-        <section class="panel">
-          <div class="panel-head"><div><h3>Acesso rápido</h3><p>Serviços mais utilizados.</p></div></div>
-          <div class="panel-body quick-grid" style="grid-template-columns:1fr 1fr">
-            <button class="quick-action" data-view-jump="consultations"><span class="quick-icon">${icon('calendar')}</span><strong>Marcar consulta</strong><span>Escolha médico e horário.</span></button>
-            <button class="quick-action" data-view-jump="exams"><span class="quick-icon">${icon('flask')}</span><strong>Exames</strong><span>Consulte opções disponíveis.</span></button>
-            <button class="quick-action" data-view-jump="surgeries"><span class="quick-icon">${icon('scissors')}</span><strong>Cirurgias</strong><span>Solicite avaliação.</span></button>
-            <button class="quick-action" data-view-jump="donations"><span class="quick-icon">${icon('heart')}</span><strong>Doação</strong><span>Agende uma doação.</span></button>
-          </div>
-        </section>
-      </div>
-      <div class="info-note">Este projeto é um protótipo demonstrativo. Recursos de saúde, disponibilidade, profissionais e documentos devem ser validados antes de uso real.</div>
-    </div>`;
+function doctorOptions(doctors) {
+  return `<option value="">Selecione</option>${doctors.map(d => `<option value="${esc(d.id)}">${esc(d.name)} — ${esc(d.specialty)}</option>`).join('')}`;
 }
 
-async function renderConsultations() {
-  setPageTitle('Consultas', 'Portal do Paciente');
-  const doctors = state.doctors.filter(d => d.type === 'consulta');
-  $('#main-content').innerHTML = `
-    <div class="page-stack">
-      <div class="page-head"><div><h2>Marcar consulta</h2><p>Escolha uma especialidade e visualize horários disponíveis.</p></div></div>
-      <div class="filters"><input id="doctor-search" placeholder="Buscar médico ou especialidade" /></div>
-      <div class="doctor-grid" id="doctor-grid">
-        ${doctors.map(doctorCard).join('')}
-      </div>
-    </div>`;
+function timeOptions(times) {
+  return `<option value="">Selecione</option>${times.map(t => `<option>${t}</option>`).join('')}`;
 }
 
-function doctorCard(d) {
-  return `<article class="doctor-card" data-doctor-search="${esc((d.name+' '+d.specialty).toLowerCase())}">
-    <div><span class="doctor-type">${d.type === 'cirurgia' ? 'Cirurgia' : 'Consulta'}</span><h3>${esc(d.name)}</h3></div>
-    <div class="doctor-meta"><span>${esc(d.specialty)}</span><span>${esc(d.crm)}</span><span>RQE: ${esc(d.rqe)}</span></div>
-    <div class="doctor-actions"><span class="badge green">Agenda disponível</span><button class="small-button primary" data-action="book-doctor" data-doctor-id="${d.id}">Ver horários</button></div>
-  </article>`;
+function selectField(id, label, options) {
+  return `<div class="field"><label for="${id}">${label}</label><select id="${id}" required>${options}</select></div>`;
 }
 
-async function openAppointmentModal(doctorId) {
-  const doctor = state.doctors.find(d => d.id === doctorId);
-  if (!doctor) return;
-  const min = new Date().toISOString().slice(0,10);
-  openModal('Agendar consulta', `
-    <div class="appointment-builder">
-      <div class="info-box"><span>Profissional</span><strong>${esc(doctor.name)}</strong><div class="doctor-meta" style="margin-top:5px">${esc(doctor.specialty)} • ${esc(doctor.crm)}</div></div>
-      <div class="field"><label for="appt-date">Escolha a data</label><input id="appt-date" type="date" min="${min}" /></div>
-      <div><label style="display:block;font-size:.86rem;font-weight:750;margin-bottom:8px">Horários</label><div id="slot-area" class="slot-grid"><button class="slot-button" disabled>Selecione a data</button></div></div>
-      <div class="field"><label for="appt-reason">Motivo da consulta <span class="optional">(opcional)</span></label><textarea id="appt-reason" placeholder="Descreva brevemente o motivo"></textarea></div>
-      ${billingFieldsHtml('appt')}
-      <div class="form-actions"><button class="secondary-button" type="button" data-action="close-modal">Cancelar</button><button class="primary-button" id="confirm-appointment" type="button" data-doctor-id="${doctor.id}" disabled>Confirmar consulta</button></div>
-    </div>`, doctor.specialty);
+function dateField(id, label) {
+  return `<div class="field"><label for="${id}">${label}</label><input id="${id}" type="date" min="${today()}" required /></div>`;
 }
 
-async function loadAvailability(doctorId, date) {
+function formActions(submitLabel) {
+  return `<div class="form-actions"><button type="button" class="secondary-button" data-action="close-modal">Cancelar</button><button type="submit" class="primary-button">${submitLabel}</button></div>`;
+}
+
+// Médicos podem ser criados ou desativados durante a sessão, por isso as listas são recarregadas.
+async function loadScheduling() {
+  const [patients] = await Promise.all([api('/api/patients'), preloadCommon()]);
+  state.patients = patients;
+}
+
+async function renderAppointmentsDesk() {
+  const admin = state.role === 'admin';
+  setPageTitle('Consultas', admin ? 'Administração' : 'Atendimento');
+  state.appointments = await api('/api/appointments');
+  const sorted = [...state.appointments].sort((a,b) => `${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`));
+  $('#main-content').innerHTML = `<div class="page-stack"><div class="page-head"><div><h2>Consultas</h2><p>Agenda geral do sistema.</p></div><button class="primary-button" data-action="new-appointment">${icon('plus')} Nova consulta</button></div><section class="panel">${sorted.length ? appointmentTable(sorted, admin) : emptyState('Nenhuma consulta','Use “Nova consulta” para agendar a primeira.')}</section></div>`;
+}
+
+async function openAppointmentModal() {
+  await loadScheduling();
+  openModal('Nova consulta', `<form id="appointment-form" class="page-stack">
+    ${selectField('appt-patient', 'Paciente', patientOptions())}
+    ${selectField('appt-doctor', 'Médico', doctorOptions(state.doctors.filter(d => d.type === 'consulta')))}
+    ${dateField('appt-date', 'Data')}
+    <div><span class="field-title">Horários</span><div id="slot-area" class="slot-grid"><button type="button" class="slot-button" disabled>Escolha médico e data</button></div></div>
+    <div class="field"><label for="appt-reason">Motivo da consulta <span class="optional">(opcional)</span></label><textarea id="appt-reason"></textarea></div>
+    ${billingFieldsHtml('appt')}
+    ${formActions('Confirmar consulta')}
+  </form>`, 'Agendamento');
+}
+
+async function loadAvailability() {
+  const doctorId = $('#appt-doctor').value;
+  const date = $('#appt-date').value;
   const area = $('#slot-area');
-  area.innerHTML = `<div class="skeleton" style="height:42px"></div><div class="skeleton" style="height:42px"></div>`;
+  $('#appointment-form').dataset.time = '';
+  if (!doctorId || !date) {
+    area.innerHTML = '<button type="button" class="slot-button" disabled>Escolha médico e data</button>';
+    return;
+  }
+  area.innerHTML = '<div class="skeleton" style="height:42px"></div>';
   const data = await api(`/api/availability?doctorId=${encodeURIComponent(doctorId)}&date=${encodeURIComponent(date)}`);
+  // Descarta a resposta se o médico ou a data já mudaram.
+  if ($('#appt-doctor')?.value !== doctorId || $('#appt-date')?.value !== date) return;
   area.innerHTML = data.slots.map(s => `<button type="button" class="slot-button" data-action="select-slot" data-time="${s.time}" ${s.available ? '' : 'disabled'}>${s.time}</button>`).join('');
 }
 
-async function renderPatientExams() {
-  setPageTitle('Exames', 'Portal do Paciente');
-  const grouped = Object.groupBy ? Object.groupBy(state.exams, e => e.category) : state.exams.reduce((acc,e) => ((acc[e.category] ||= []).push(e), acc), {});
-  $('#main-content').innerHTML = `<div class="page-stack">
-    <div class="page-head"><div><h2>Exames</h2><p>Consulte exames e solicite horários disponíveis.</p></div></div>
-    ${Object.entries(grouped).map(([category,items]) => `<section class="panel"><div class="panel-head"><div><h3>${esc(category)}</h3></div></div><div class="service-list panel-body">${items.map(e => {
-      const docs = e.doctorIds.map(id => state.doctors.find(d => d.id === id)?.name).filter(Boolean).join(' ou ');
-      return `<div class="service-item"><div><h3>${esc(e.name)}</h3><p>${esc(docs)}${e.requiresMedicalOrder ? ' • Requer pedido médico' : ''}</p></div><button class="small-button primary" data-action="book-exam" data-exam-id="${e.id}">Solicitar</button></div>`;
-    }).join('')}</div></section>`).join('')}
-  </div>`;
+async function openExamModal() {
+  await loadScheduling();
+  const categories = [...new Set(state.exams.map(e => e.category))];
+  const options = categories.map(category => `<optgroup label="${esc(category)}">${state.exams.filter(e => e.category === category).map(e => `<option value="${esc(e.id)}">${esc(e.name)}</option>`).join('')}</optgroup>`).join('');
+  openModal('Solicitar exame', `<form id="exam-booking-form" class="page-stack">
+    ${selectField('exam-patient', 'Paciente', patientOptions())}
+    ${selectField('exam-id', 'Exame', `<option value="">Selecione</option>${options}`)}
+    ${selectField('exam-doctor', 'Profissional relacionado', '<option value="">Escolha o exame</option>')}
+    <div class="form-grid two-cols">${dateField('exam-date', 'Data')}${selectField('exam-time', 'Horário', timeOptions(TIME_SLOTS))}</div>
+    ${billingFieldsHtml('exam')}
+    ${formActions('Solicitar exame')}
+  </form>`, 'Exames HMV');
 }
 
-function openExamModal(examId) {
-  const exam = state.exams.find(e => e.id === examId);
-  if (!exam) return;
-  const doctors = exam.doctorIds.map(id => state.doctors.find(d => d.id === id)).filter(Boolean);
-  const min = new Date().toISOString().slice(0,10);
-  openModal('Solicitar exame', `
-    <form id="exam-booking-form" class="page-stack" data-exam-id="${exam.id}">
-      <div class="info-box"><span>Exame</span><strong>${esc(exam.name)}</strong><div class="doctor-meta" style="margin-top:5px">${esc(exam.category)}</div></div>
-      ${exam.requiresMedicalOrder ? `<div class="alert-box">Este exame necessita de solicitação médica. No protótipo, marque a confirmação abaixo apenas para simular que existe um pedido válido no prontuário.</div><label class="service-item"><span>Confirmo que há solicitação médica válida</span><input id="medical-order-confirmed" type="checkbox" style="width:auto;min-height:auto" required /></label>` : ''}
-      <div class="field"><label>Profissional relacionado</label><select id="exam-doctor">${doctors.map(d => `<option value="${d.id}">${esc(d.name)} — ${esc(d.specialty)}</option>`).join('')}</select></div>
-      <div class="form-grid two-cols"><div class="field"><label>Data</label><input id="exam-date" type="date" min="${min}" required /></div><div class="field"><label>Horário</label><select id="exam-time"><option>08:00</option><option>09:30</option><option>11:00</option><option>14:00</option><option>15:30</option></select></div></div>
-      ${billingFieldsHtml('exam')}
-      <div class="form-actions"><button type="button" class="secondary-button" data-action="close-modal">Cancelar</button><button type="submit" class="primary-button">Solicitar exame</button></div>
-    </form>`, 'Exames HMV');
+function updateExamDoctors() {
+  const exam = state.exams.find(e => e.id === $('#exam-id').value);
+  const doctors = (exam?.doctorIds || []).map(id => state.doctors.find(d => d.id === id)).filter(Boolean);
+  $('#exam-doctor').innerHTML = doctors.length ? doctorOptions(doctors) : '<option value="">Nenhum profissional ativo para este exame</option>';
+  if (doctors.length === 1) $('#exam-doctor').value = doctors[0].id;
 }
 
-async function renderPatientSurgeries() {
-  setPageTitle('Cirurgias', 'Portal do Paciente');
-  const surgeons = state.doctors.filter(d => d.type === 'cirurgia');
-  $('#main-content').innerHTML = `<div class="page-stack">
-    <div class="page-head"><div><h2>Avaliação cirúrgica</h2><p>Solicite avaliação. O envio não confirma automaticamente uma cirurgia.</p></div></div>
-    <div class="info-note">Fluxo: solicitação do paciente → avaliação médica → indicação → disponibilidade hospitalar → confirmação do agendamento.</div>
-    <div class="doctor-grid">${surgeons.map(d => doctorCard(d).replace('data-action="book-doctor"','data-action="request-surgery"').replace('Ver horários','Solicitar avaliação')).join('')}</div>
-  </div>`;
-}
-
-function openSurgeryModal(doctorId) {
-  const doctor = state.doctors.find(d => d.id === doctorId);
-  if (!doctor) return;
-  const min = new Date().toISOString().slice(0,10);
-  openModal('Solicitar avaliação cirúrgica', `
-    <form id="surgery-request-form" class="page-stack" data-doctor-id="${doctor.id}">
-      <div class="info-box"><span>Cirurgião</span><strong>${esc(doctor.name)}</strong><div class="doctor-meta" style="margin-top:5px">${esc(doctor.specialty)} • ${esc(doctor.crm)}</div></div>
-      <div class="field"><label>Motivo da solicitação</label><textarea id="surgery-reason" required placeholder="Descreva o motivo para avaliação"></textarea></div>
-      <div class="field"><label>Data preferencial para avaliação</label><input id="surgery-date" type="date" min="${min}" required /></div>
-      ${billingFieldsHtml('surgery')}
-      <div class="alert-box">A data é apenas uma preferência para avaliação. Cirurgia somente pode ser confirmada após validação clínica e administrativa.</div>
-      <div class="form-actions"><button type="button" class="secondary-button" data-action="close-modal">Cancelar</button><button type="submit" class="primary-button">Enviar solicitação</button></div>
-    </form>`, doctor.specialty);
+async function openSurgeryModal() {
+  await loadScheduling();
+  openModal('Solicitar avaliação cirúrgica', `<form id="surgery-request-form" class="page-stack">
+    ${selectField('surgery-patient', 'Paciente', patientOptions())}
+    ${selectField('surgery-doctor', 'Cirurgião', doctorOptions(state.doctors.filter(d => d.type === 'cirurgia')))}
+    <div class="field"><label for="surgery-reason">Motivo da solicitação</label><textarea id="surgery-reason" required placeholder="Descreva o motivo para avaliação"></textarea></div>
+    ${dateField('surgery-date', 'Data preferencial para avaliação')}
+    ${billingFieldsHtml('surgery')}
+    <div class="alert-box">A data é apenas uma preferência para avaliação. Cirurgia somente pode ser confirmada após validação clínica e administrativa.</div>
+    ${formActions('Enviar solicitação')}
+  </form>`, 'Cirurgias');
 }
 
 async function renderDonations() {
-  setPageTitle('Doação de sangue', 'Portal do Paciente');
-  const min = new Date().toISOString().slice(0,10);
-  const donations = await api('/api/blood-donations');
+  setPageTitle('Doação de sangue', state.role === 'admin' ? 'Administração' : 'Atendimento');
+  const [patients, donations] = await Promise.all([api('/api/patients'), api('/api/blood-donations')]);
+  state.patients = patients;
   state.donations = donations;
+  const sorted = [...donations].sort((a,b) => `${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`));
   $('#main-content').innerHTML = `<div class="page-stack">
-    <div class="page-head"><div><h2>Agendar doação de sangue</h2><p>Escolha uma data e horário para comparecer à unidade.</p></div></div>
-    <div class="dashboard-grid">
-      <section class="panel"><div class="panel-head"><h3>Novo agendamento</h3></div><div class="panel-body">
-        <form id="donation-form" class="page-stack">
-          <div class="form-grid two-cols"><div class="field"><label>Data</label><input id="donation-date" type="date" min="${min}" required /></div><div class="field"><label>Horário</label><select id="donation-time"><option>08:00</option><option>09:00</option><option>10:00</option><option>14:00</option><option>15:00</option><option>16:00</option></select></div></div>
-          <div class="field"><label>Unidade</label><select id="donation-unit"><option value="HMV">HMV — Hospital Municipal de Valparaíso de Goiás</option></select></div>
-          <div class="alert-box">O agendamento não garante aptidão para doação. A decisão final depende da triagem realizada pelo serviço de hemoterapia.</div>
-          <button class="primary-button" type="submit">Agendar doação</button>
-        </form>
-      </div></section>
-      <section class="panel"><div class="panel-head"><h3>Meus agendamentos</h3></div><div class="panel-body">${donations.length ? donations.map(d => `<div class="service-item"><div><h3>${formatDate(d.date)} às ${esc(d.time)}</h3><p>${esc(d.unit)}</p></div><span class="badge green">${esc(statusLabel(d.status))}</span></div>`).join('') : emptyState('Nenhuma doação agendada','Seus agendamentos aparecerão aqui.')}</div></section>
-    </div>
+    <div class="page-head"><div><h2>Doação de sangue</h2><p>Agende o comparecimento de doadores cadastrados.</p></div></div>
+    <section class="panel"><div class="panel-head"><h3>Novo agendamento</h3></div><div class="panel-body"><form id="donation-form" class="page-stack">
+      ${selectField('donation-patient', 'Paciente', patientOptions())}
+      <div class="form-grid two-cols">${dateField('donation-date', 'Data')}${selectField('donation-time', 'Horário', timeOptions(DONATION_TIMES))}</div>
+      <div class="alert-box">O agendamento não garante aptidão para doação. A decisão final depende da triagem do serviço de hemoterapia.</div>
+      <button class="primary-button" type="submit">Agendar doação</button>
+    </form></div></section>
+    <section class="panel">${sorted.length ? `<div class="table-wrap"><table><thead><tr><th>Paciente</th><th>Data</th><th>Horário</th><th>Unidade</th><th>Status</th></tr></thead><tbody>${sorted.map(d => `<tr><td>${esc(d.patient?.name || '—')}</td><td>${formatDate(d.date)}</td><td>${esc(d.time)}</td><td>${esc(d.unit)}</td><td><span class="badge ${badgeForStatus(d.status)}">${esc(statusLabel(d.status))}</span></td></tr>`).join('')}</tbody></table></div>` : emptyState('Nenhuma doação agendada','Os agendamentos aparecerão aqui.')}</section>
   </div>`;
 }
 
-async function renderBookings() {
-  setPageTitle('Meus agendamentos', 'Portal do Paciente');
-  await loadPatientData();
-  const rows = [];
-  state.appointments.forEach(a => rows.push({ type:'Consulta', service:a.doctor?.specialty || 'Consulta', professional:a.doctor?.name || '—', date:a.date, time:a.time, status:a.status }));
-  state.examBookings.forEach(x => rows.push({ type:'Exame', service:x.exam?.name || 'Exame', professional:x.doctor?.name || '—', date:x.date, time:x.time, status:x.status }));
-  state.surgeries.forEach(x => rows.push({ type:'Cirurgia', service:x.specialty, professional:x.doctor?.name || '—', date:x.preferredDate, time:'—', status:x.status }));
-  state.donations.forEach(x => rows.push({ type:'Doação', service:'Doação de sangue', professional:x.unit, date:x.date, time:x.time, status:x.status }));
-  rows.sort((a,b) => `${b.date}${b.time}`.localeCompare(`${a.date}${a.time}`));
-  $('#main-content').innerHTML = `<div class="page-stack"><div class="page-head"><div><h2>Meus agendamentos</h2><p>Consultas, exames, avaliações cirúrgicas e doações em um só lugar.</p></div></div><section class="panel">${rows.length ? `<div class="table-wrap"><table><thead><tr><th>Tipo</th><th>Serviço</th><th>Profissional/Unidade</th><th>Data</th><th>Horário</th><th>Status</th></tr></thead><tbody>${rows.map(r => `<tr><td>${esc(r.type)}</td><td>${esc(r.service)}</td><td>${esc(r.professional)}</td><td>${formatDate(r.date)}</td><td>${esc(r.time || '—')}</td><td><span class="badge ${badgeForStatus(r.status)}">${esc(statusLabel(r.status))}</span></td></tr>`).join('')}</tbody></table></div>` : emptyState('Nenhum agendamento','Use os menus Consultas, Exames, Cirurgias ou Doação de sangue para começar.')}</section></div>`;
-}
-
-async function renderResults() {
-  setPageTitle('Resultados', 'Portal do Paciente');
-  const items = await api('/api/results');
-  $('#main-content').innerHTML = `<div class="page-stack"><div class="page-head"><div><h2>Resultados de exames</h2><p>Documentos liberados para seu acesso.</p></div></div><section class="panel">${items.length ? items.map(r => `<div class="service-item"><div><h3>${esc(r.title || 'Resultado')}</h3><p>${formatDateTime(r.createdAt)}</p></div><button class="small-button" disabled>Visualizar</button></div>`).join('') : emptyState('Nenhum resultado disponível','Quando um resultado for liberado, ele aparecerá aqui.')}</section></div>`;
-}
-
-async function renderPatientPrescriptions() {
-  setPageTitle('Receitas', 'Portal do Paciente');
-  const items = await api('/api/prescriptions');
-  $('#main-content').innerHTML = `<div class="page-stack"><div class="page-head"><div><h2>Receitas e prescrições</h2><p>Consulte prescrições disponibilizadas no seu prontuário.</p></div></div><section class="panel">${items.length ? `<div class="panel-body service-list">${items.map(rx => `<div class="service-item"><div><h3>Prescrição de ${formatDateTime(rx.createdAt)}</h3><p>${rx.items.map(i => `${esc(i.medication)} — ${esc(i.dose)}`).join(' • ')}</p></div><span class="badge blue">Disponível</span></div>`).join('')}</div>` : emptyState('Nenhuma receita disponível','Suas prescrições médicas aparecerão aqui.')}</section></div>`;
-}
-
-async function renderProfile() {
-  setPageTitle('Meu perfil', state.role === 'patient' ? 'Portal do Paciente' : 'Área profissional');
+function renderProfile() {
+  setPageTitle('Meu perfil', 'Área profissional');
   const u = state.user;
-  if (state.role === 'patient') {
-    const a = u.address || {};
-    $('#main-content').innerHTML = `<div class="page-stack"><div class="page-head"><div><h2>Dados cadastrais</h2><p>Informações registradas no SENTINELA.</p></div></div><div class="profile-grid">
-      ${infoBox('Nome completo',u.name)}${infoBox('CPF',maskCpf(u.cpf))}${infoBox('E-mail',u.email)}${infoBox('Telefone',u.phone)}${infoBox('Data de nascimento',formatDate(u.birthDate))}${infoBox('Gênero',genderLabel(u.gender))}${infoBox('CEP',a.cep)}${infoBox('Endereço',`${a.street || ''}, ${a.number || ''} — ${a.neighborhood || ''}`)}${infoBox('Cidade/UF',`${a.city || ''}/${a.state || ''}`)}${infoBox('Complemento',a.complement || 'Não informado')}
-    </div></div>`;
-  } else {
-    $('#main-content').innerHTML = `<div class="page-stack"><div class="page-head"><div><h2>Perfil profissional</h2><p>Informações da conta de demonstração.</p></div></div><div class="profile-grid">${infoBox('Nome',u.displayName)}${infoBox('Usuário',u.username)}${infoBox('Perfil',roleLabel(u.role))}${infoBox('Status',u.active === false ? 'Inativo' : 'Ativo')}</div></div>`;
-  }
+  $('#main-content').innerHTML = `<div class="page-stack"><div class="page-head"><div><h2>Perfil profissional</h2><p>Informações da sua conta.</p></div></div><div class="profile-grid">${infoBox('Nome',u.displayName)}${infoBox('Usuário',u.username)}${infoBox('Perfil',roleLabel(u.role))}${u.specialty ? infoBox('Especialidade',u.specialty) : ''}${infoBox('Status',u.active === false ? 'Inativo' : 'Ativo')}</div></div>`;
 }
 
 function infoBox(label, value) { return `<div class="info-box"><span>${esc(label)}</span><strong>${esc(value || '—')}</strong></div>`; }
@@ -509,9 +464,9 @@ async function renderDoctorHome() {
   setPageTitle('Visão geral', 'Área médica');
   await loadProfessionalBase();
   state.appointments = await api('/api/appointments');
-  const today = new Date().toISOString().slice(0,10);
+  const currentDate = today();
   const myAppointments = state.user.doctorId ? state.appointments.filter(a => a.doctorId === state.user.doctorId) : state.appointments;
-  const todayItems = myAppointments.filter(a => a.date === today && a.status !== 'cancelada').sort((a,b)=>a.time.localeCompare(b.time));
+  const todayItems = myAppointments.filter(a => a.date === currentDate && a.status !== 'cancelada').sort((a,b)=>a.time.localeCompare(b.time));
   $('#main-content').innerHTML = `<div class="page-stack"><div class="page-head"><div><h2>Visão geral médica</h2><p>Acompanhe consultas, fila e informações operacionais.</p></div></div>
     <div class="stats-grid">${statCard('Consultas hoje',state.user.doctorId ? todayItems.length : state.stats.appointmentsToday,'calendar')}${statCard('Pacientes aguardando',state.stats.waiting,'users')}${statCard('Em triagem',state.stats.inTriage,'activity')}${statCard('Em consulta',state.stats.inConsultation,'stethoscope')}</div>
     <section class="panel"><div class="panel-head"><div><h3>Agenda de hoje</h3><p>Pacientes com consulta marcada para hoje.</p></div><button class="small-button primary" data-view-jump="doctor-agenda">Ver agenda completa</button></div>${todayItems.length ? appointmentTable(todayItems,true) : emptyState('Sem consultas para hoje','A agenda de hoje não possui consultas cadastradas.')}</section>
@@ -521,6 +476,12 @@ async function renderDoctorHome() {
 
 function appointmentTable(items, professional = false) {
   return `<div class="table-wrap"><table><thead><tr><th>Data</th><th>Horário</th><th>Paciente</th><th>Médico</th><th>Tipo</th><th>Status</th>${professional ? '<th>Ações</th>' : ''}</tr></thead><tbody>${items.map(a => `<tr><td>${formatDate(a.date)}</td><td>${esc(a.time)}</td><td>${esc(a.patient?.name || '—')}</td><td>${esc(a.doctor?.name || '—')}<br><small>${esc(a.doctor?.specialty || '')}</small></td><td>${esc(a.billing?.type === 'convenio' ? 'Convênio' : 'Particular')}</td><td><span class="badge ${badgeForStatus(a.status)}">${esc(statusLabel(a.status))}</span></td>${professional ? `<td><div class="table-actions"><button class="small-button" data-action="appointment-status" data-id="${a.id}" data-status="em_consulta">Iniciar</button><button class="small-button success" data-action="appointment-status" data-id="${a.id}" data-status="concluida">Concluir</button></div></td>` : ''}</tr>`).join('')}</tbody></table></div>`;
+}
+
+async function renderDoctorQueue() {
+  setPageTitle('Fila de pacientes', 'Área médica');
+  state.queue = await api('/api/queue');
+  $('#main-content').innerHTML = `<div class="page-stack"><div class="page-head"><div><h2>Fila de pacientes</h2><p>Maior risco primeiro. Chame, inicie e finalize os atendimentos.</p></div></div><section class="panel">${queueTable(activeQueue(state.queue), 'doctor')}</section></div>`;
 }
 
 async function renderDoctorAgenda() {
@@ -537,7 +498,7 @@ async function renderPatients() {
   state.patients = await api('/api/patients');
   $('#main-content').innerHTML = `<div class="page-stack"><div class="page-head"><div><h2>Pacientes cadastrados</h2><p>${canManage ? 'Cadastre ou atualize os dados dos pacientes atendidos no HMV.' : 'Consulte dados básicos e histórico operacional do protótipo.'}</p></div>${canManage ? `<button class="primary-button" data-action="new-patient">${icon('plus')} Cadastrar paciente</button>` : ''}</div><div class="filters"><input id="patient-search" placeholder="Buscar paciente, CPF ou e-mail" /></div><section class="panel"><div class="table-wrap"><table><thead><tr><th>Paciente</th><th>CPF</th><th>Contato</th><th>Nascimento</th><th>Ações</th></tr></thead><tbody id="patients-table-body">${state.patients.map(patientRow).join('')}</tbody></table></div>${!state.patients.length ? emptyState('Nenhum paciente cadastrado','Cadastros de pacientes aparecerão aqui.') : ''}</section></div>`;
 }
-function patientRow(p) { return `<tr data-patient-search="${esc((p.name+' '+p.cpf+' '+(p.email||'')).toLowerCase())}"><td><strong>${esc(p.name)}</strong><br><small>${esc(p.email || 'E-mail não informado')}</small></td><td>${esc(maskCpf(p.cpf))}</td><td>${esc(p.phone || '—')}</td><td>${formatDate(p.birthDate)}</td><td><div class="table-actions"><button class="small-button" data-action="view-patient" data-id="${p.id}">Ver dados</button>${['admin','atendimento'].includes(state.role) ? `<button class="small-button" data-action="edit-patient" data-id="${p.id}">Editar</button>` : ''}${state.role === 'medico' || state.role === 'admin' ? `<button class="small-button primary" data-action="new-medical-record" data-id="${p.id}">Registrar consulta</button>` : ''}</div></td></tr>`; }
+function patientRow(p) { return `<tr data-patient-search="${esc((p.name+' '+p.cpf+' '+(p.email||'')).toLowerCase())}"><td><strong>${esc(p.name)}</strong><br><small>${esc(p.email || 'E-mail não informado')}</small></td><td>${esc(maskCpf(p.cpf))}</td><td>${esc(p.phone || '—')}</td><td>${formatDate(p.birthDate)}</td><td><div class="table-actions"><button class="small-button" data-action="view-patient" data-id="${p.id}">Ver dados</button>${['admin','atendimento'].includes(state.role) ? `<button class="small-button" data-action="edit-patient" data-id="${p.id}">Editar</button>` : ''}${state.role === 'medico' || state.role === 'admin' ? `<button class="small-button primary" data-action="new-medical-record" data-id="${p.id}">Registrar consulta</button><button class="small-button" data-action="view-chart" data-id="${p.id}">Prontuário</button>` : ''}</div></td></tr>`; }
 
 function openPatientModal(patientId = '') {
   if (!['admin','atendimento'].includes(state.role)) return;
@@ -596,23 +557,70 @@ async function renderDoctorTriage() {
   $('#main-content').innerHTML = `<div class="page-stack"><div class="page-head"><div><h2>Registros de triagem</h2><p>Dados clínicos registrados pela equipe de triagem.</p></div></div><section class="panel">${triageTable(state.triage)}</section></div>`;
 }
 
+function triageDetails(t) {
+  return [
+    ['Classificação', t.priority], ['Pressão arterial', t.bloodPressure], ['Frequência cardíaca', t.heartRate],
+    ['Frequência respiratória', t.respiratoryRate], ['Temperatura', t.temperature], ['Saturação', t.saturation],
+    ['Peso', t.weight], ['Altura', t.height], ['Alergias', t.allergies], ['Queixa principal', t.complaint],
+    ['Sintomas', t.symptoms], ['Observações', t.observations]
+  ];
+}
+
+// Considera todas as triagens do paciente: a mais recente pode ter ficado com o campo em branco.
+function allergyNotice(triage, patientId) {
+  if (!patientId) return '';
+  if (!triage) return '<div class="allergy-alert" role="alert">Não foi possível consultar as alergias registradas. Confirme com o paciente.</div>';
+  const found = new Map(triage
+    .filter(t => t.patientId === patientId && String(t.allergies || '').trim())
+    .map(t => [String(t.allergies).trim().toLowerCase(), t]));
+  if (!found.size) return '<div class="info-note">Nenhuma alergia registrada na triagem. Isso não descarta alergias: confirme com o paciente.</div>';
+  return `<div class="allergy-alert" role="alert"><strong>Alergias registradas na triagem:</strong> ${[...found.values()].map(t => `${esc(t.allergies)} (${formatDateTime(t.createdAt)})`).join('; ')}</div>`;
+}
+
+const loadTriageForAllergies = () => api('/api/triage').catch(() => null);
+
 function triageTable(items) {
   if (!items.length) return emptyState('Nenhuma triagem registrada','Registros de triagem aparecerão aqui.');
-  return `<div class="table-wrap"><table><thead><tr><th>Paciente</th><th>Pressão</th><th>FC</th><th>Temp.</th><th>Sat.</th><th>Prioridade</th><th>Data</th></tr></thead><tbody>${items.map(t => `<tr><td>${esc(t.patient?.name || '—')}</td><td>${esc(t.bloodPressure || '—')}</td><td>${esc(t.heartRate || '—')}</td><td>${esc(t.temperature || '—')}</td><td>${esc(t.saturation || '—')}</td><td><span class="badge ${badgeForStatus(t.priority)}">${esc(t.priority)}</span></td><td>${formatDateTime(t.createdAt)}</td></tr>`).join('')}</tbody></table></div>`;
+  return `<div class="table-wrap"><table><thead><tr><th>Paciente</th><th>Alergias</th><th>Pressão</th><th>FC</th><th>Temp.</th><th>Sat.</th><th>Prioridade</th><th>Data</th><th>Ações</th></tr></thead><tbody>${items.map(t => `<tr><td>${esc(t.patient?.name || '—')}</td><td>${t.allergies ? `<span class="allergy-tag">${esc(t.allergies)}</span>` : '—'}</td><td>${esc(t.bloodPressure || '—')}</td><td>${esc(t.heartRate || '—')}</td><td>${esc(t.temperature || '—')}</td><td>${esc(t.saturation || '—')}</td><td><span class="badge ${badgeForStatus(t.priority)}">${esc(t.priority)}</span></td><td>${formatDateTime(t.createdAt)}</td><td><button class="small-button" data-action="view-triage" data-id="${esc(t.id)}">Ver detalhes</button></td></tr>`).join('')}</tbody></table></div>`;
+}
+
+function showTriageDetails(triageId) {
+  const t = state.triage.find(x => x.id === triageId);
+  if (!t) return;
+  openModal('Dados da triagem', `<div class="page-stack">${allergyNotice([t], t.patientId)}<div class="profile-grid">${infoBox('Paciente', t.patient?.name)}${infoBox('Data', formatDateTime(t.createdAt))}${triageDetails(t).map(([label, value]) => infoBox(label, value)).join('')}</div></div>`, 'Triagem');
+}
+
+async function openPatientChart(patientId) {
+  const patient = state.patients.find(p => p.id === patientId);
+  if (!patient) return;
+  const [triage, records, prescriptions] = await Promise.all([api('/api/triage'), api('/api/medical-records'), api('/api/prescriptions')]);
+  const own = items => items.filter(x => x.patientId === patientId).sort((a,b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  const entry = (record, fields) => `<article class="chart-entry"><h4>${formatDateTime(record.createdAt)}</h4><dl>${fields.filter(([, value]) => value).map(([label, value]) => `<dt>${label}</dt><dd>${esc(value)}</dd>`).join('')}</dl></article>`;
+  const section = (title, entries, emptyText) => `<section class="chart-section"><h3>${title}</h3>${entries.length ? entries.join('') : `<p class="muted">${emptyText}</p>`}</section>`;
+  const medications = rx => (rx.items || []).filter(Boolean).map(i => [i.medication, i.dose, i.route, i.frequency, i.duration].filter(Boolean).join(' · ')).join('; ');
+  openModal('Prontuário', `<div class="page-stack">
+    <div class="info-box"><span>Paciente</span><strong>${esc(patient.name)}</strong><div class="doctor-meta" style="margin-top:5px">${esc(maskCpf(patient.cpf))} • Nascimento: ${formatDate(patient.birthDate)}</div></div>
+    ${allergyNotice(triage, patientId)}
+    ${section('Consultas médicas', own(records).map(r => entry(r, [['Queixa principal', r.complaint], ['História clínica', r.history], ['Exame físico', r.physicalExam], ['Hipótese diagnóstica', r.hypothesis], ['Diagnóstico', r.diagnosis], ['Conduta', r.conduct], ['Recomendações', r.recommendations], ['Plano de retorno', r.returnPlan]])), 'Nenhuma consulta registrada.')}
+    ${section('Prescrições', own(prescriptions).map(rx => entry(rx, [['Medicamentos', medications(rx)], ['Observações', rx.notes]])), 'Nenhuma prescrição registrada.')}
+    ${section('Triagens', own(triage).map(t => entry(t, triageDetails(t))), 'Nenhuma triagem registrada.')}
+  </div>`, 'Registros do paciente');
 }
 
 async function renderDoctorPrescriptions() {
   setPageTitle('Prescrições', 'Área médica');
   const [patients, prescriptions] = await Promise.all([api('/api/patients'), api('/api/prescriptions')]);
   state.patients = patients; state.prescriptions = prescriptions;
-  $('#main-content').innerHTML = `<div class="page-stack"><div class="page-head"><div><h2>Prescrições</h2><p>Registre uma prescrição e revise os alertas do protótipo.</p></div><button class="primary-button" data-action="new-prescription">${icon('plus')} Nova prescrição</button></div><div class="alert-box">O verificador desta demonstração não valida dose terapêutica, interação farmacológica real ou adequação ao paciente. Para uso real, seria necessária uma base clínica validada e governança profissional.</div><section class="panel">${prescriptions.length ? `<div class="panel-body service-list">${prescriptions.map(rx => `<div class="service-item"><div><h3>${esc(rx.patient?.name || 'Paciente')}</h3><p>${formatDateTime(rx.createdAt)} • ${rx.items.map(i => `${esc(i.medication)} ${esc(i.dose)}`).join(' | ')}</p></div><span class="badge ${rx.alerts?.length ? 'yellow':'green'}">${rx.alerts?.length ? 'Revisar alerta':'Registrada'}</span></div>`).join('')}</div>` : emptyState('Nenhuma prescrição registrada','Use “Nova prescrição” para criar a primeira.')}</section></div>`;
+  $('#main-content').innerHTML = `<div class="page-stack"><div class="page-head"><div><h2>Prescrições</h2><p>Registre uma prescrição e revise os alertas do protótipo.</p></div><button class="primary-button" data-action="new-prescription">${icon('plus')} Nova prescrição</button></div><div class="alert-box">O verificador desta demonstração não valida dose terapêutica, interação farmacológica real ou adequação ao paciente. Para uso real, seria necessária uma base clínica validada e governança profissional.</div><section class="panel">${prescriptions.length ? `<div class="panel-body service-list">${prescriptions.map(rx => `<div class="service-item"><div><h3>${esc(rx.patient?.name || 'Paciente')}</h3><p>${formatDateTime(rx.createdAt)} • ${(rx.items || []).filter(Boolean).map(i => `${esc(i.medication)} ${esc(i.dose)}`).join(' | ')}</p></div><span class="badge ${rx.alerts?.length ? 'yellow':'green'}">${rx.alerts?.length ? 'Revisar alerta':'Registrada'}</span></div>`).join('')}</div>` : emptyState('Nenhuma prescrição registrada','Use “Nova prescrição” para criar a primeira.')}</section></div>`;
 }
 
-function openMedicalRecordModal(patientId) {
+async function openMedicalRecordModal(patientId) {
   const patient = state.patients.find(p => p.id === patientId);
   if (!patient) return;
+  const triage = await loadTriageForAllergies();
   openModal('Registrar consulta médica', `<form id="medical-record-form" class="page-stack" data-patient-id="${patientId}">
     <div class="info-box"><span>Paciente</span><strong>${esc(patient.name)}</strong><div class="doctor-meta" style="margin-top:5px">${esc(maskCpf(patient.cpf))}</div></div>
+    ${allergyNotice(triage, patientId)}
     <div class="field"><label>Queixa principal</label><textarea id="record-complaint" required></textarea></div>
     <div class="field"><label>História clínica</label><textarea id="record-history"></textarea></div>
     <div class="field"><label>Exame físico</label><textarea id="record-physical"></textarea></div>
@@ -625,9 +633,15 @@ function openMedicalRecordModal(patientId) {
   </form>`, 'Prontuário médico');
 }
 
-function openPrescriptionModal() {
+function showPrescriptionAllergies(patientId) {
+  $('#rx-allergies').innerHTML = allergyNotice(state.allergySource, patientId);
+}
+
+async function openPrescriptionModal() {
+  state.allergySource = await loadTriageForAllergies();
   openModal('Nova prescrição', `<form id="prescription-form" class="page-stack">
     <div class="field"><label>Paciente</label><select id="rx-patient" required><option value="">Selecione</option>${state.patients.map(p => `<option value="${p.id}">${esc(p.name)} — ${esc(maskCpf(p.cpf))}</option>`).join('')}</select></div>
+    <div id="rx-allergies" aria-live="polite"></div>
     <div class="form-grid two-cols"><div class="field"><label>Medicamento</label><input id="rx-medication" required /></div><div class="field"><label>Dose / apresentação</label><input id="rx-dose" required placeholder="Ex.: 500 mg" /></div><div class="field"><label>Via</label><input id="rx-route" placeholder="Ex.: oral" /></div><div class="field"><label>Frequência</label><input id="rx-frequency" placeholder="Ex.: 8/8 h" /></div><div class="field"><label>Duração</label><input id="rx-duration" placeholder="Ex.: 5 dias" /></div></div>
     <div class="field"><label>Observações</label><textarea id="rx-notes"></textarea></div>
     <div class="form-actions"><button type="button" class="secondary-button" data-action="close-modal">Cancelar</button><button type="submit" class="primary-button">Registrar prescrição</button></div>
@@ -637,25 +651,47 @@ function openPrescriptionModal() {
 async function renderDoctorExams() {
   setPageTitle('Exames', 'Área médica');
   state.examBookings = await api('/api/exam-bookings');
-  $('#main-content').innerHTML = `<div class="page-stack"><div class="page-head"><div><h2>Exames solicitados/agendados</h2><p>Acompanhe solicitações relacionadas aos pacientes.</p></div></div><section class="panel">${state.examBookings.length ? `<div class="table-wrap"><table><thead><tr><th>Paciente</th><th>Exame</th><th>Data</th><th>Profissional</th><th>Status</th></tr></thead><tbody>${state.examBookings.map(x => `<tr><td>${esc(x.patient?.name || '—')}</td><td>${esc(x.exam?.name || '—')}</td><td>${formatDate(x.date)} ${esc(x.time || '')}</td><td>${esc(x.doctor?.name || '—')}</td><td><span class="badge ${badgeForStatus(x.status)}">${esc(statusLabel(x.status))}</span></td></tr>`).join('')}</tbody></table></div>` : emptyState('Nenhum exame cadastrado','Solicitações de exames aparecerão aqui.')}</section></div>`;
+  $('#main-content').innerHTML = `<div class="page-stack"><div class="page-head"><div><h2>Exames solicitados/agendados</h2><p>Acompanhe solicitações relacionadas aos pacientes.</p></div><button class="primary-button" data-action="new-exam">${icon('plus')} Solicitar exame</button></div><section class="panel">${state.examBookings.length ? `<div class="table-wrap"><table><thead><tr><th>Paciente</th><th>Exame</th><th>Data</th><th>Profissional</th><th>Status</th></tr></thead><tbody>${state.examBookings.map(x => `<tr><td>${esc(x.patient?.name || '—')}</td><td>${esc(x.exam?.name || '—')}</td><td>${formatDate(x.date)} ${esc(x.time || '')}</td><td>${esc(x.doctor?.name || '—')}</td><td><span class="badge ${badgeForStatus(x.status)}">${esc(statusLabel(x.status))}</span></td></tr>`).join('')}</tbody></table></div>` : emptyState('Nenhum exame cadastrado','Solicitações de exames aparecerão aqui.')}</section></div>`;
 }
 
 async function renderDoctorSurgeries() {
   setPageTitle('Cirurgias', 'Área médica');
   state.surgeries = await api('/api/surgery-requests');
-  $('#main-content').innerHTML = `<div class="page-stack"><div class="page-head"><div><h2>Avaliações cirúrgicas</h2><p>Analise solicitações e atualize o fluxo administrativo/clínico.</p></div></div><section class="panel">${state.surgeries.length ? `<div class="table-wrap"><table><thead><tr><th>Paciente</th><th>Especialidade</th><th>Cirurgião</th><th>Data preferencial</th><th>Status</th><th>Ações</th></tr></thead><tbody>${state.surgeries.map(s => `<tr><td>${esc(s.patient?.name || '—')}</td><td>${esc(s.specialty)}</td><td>${esc(s.doctor?.name || '—')}</td><td>${formatDate(s.preferredDate)}</td><td><span class="badge ${badgeForStatus(s.status)}">${esc(statusLabel(s.status))}</span></td><td><select class="small-button" data-action="surgery-status" data-id="${s.id}"><option value="">Alterar status</option><option value="aguardando_avaliacao">Aguardando avaliação</option><option value="exames_pre_operatorios">Exames pré-operatórios</option><option value="autorizada">Autorizada</option><option value="agendamento_hospitalar">Agendamento hospitalar</option><option value="agendada">Agendada</option><option value="concluida">Concluída</option><option value="cancelada">Cancelada</option></select></td></tr>`).join('')}</tbody></table></div>` : emptyState('Nenhuma solicitação','Solicitações cirúrgicas aparecerão aqui.')}</section></div>`;
+  $('#main-content').innerHTML = `<div class="page-stack"><div class="page-head"><div><h2>Avaliações cirúrgicas</h2><p>Analise solicitações e atualize o fluxo administrativo/clínico.</p></div><button class="primary-button" data-action="new-surgery">${icon('plus')} Solicitar avaliação</button></div><section class="panel">${state.surgeries.length ? `<div class="table-wrap"><table><thead><tr><th>Paciente</th><th>Especialidade</th><th>Cirurgião</th><th>Data preferencial</th><th>Status</th><th>Ações</th></tr></thead><tbody>${state.surgeries.map(s => `<tr><td>${esc(s.patient?.name || '—')}</td><td>${esc(s.specialty)}</td><td>${esc(s.doctor?.name || '—')}</td><td>${formatDate(s.preferredDate)}</td><td><span class="badge ${badgeForStatus(s.status)}">${esc(statusLabel(s.status))}</span></td><td><select class="small-button" data-action="surgery-status" data-id="${s.id}"><option value="">Alterar status</option><option value="aguardando_avaliacao">Aguardando avaliação</option><option value="exames_pre_operatorios">Exames pré-operatórios</option><option value="autorizada">Autorizada</option><option value="agendamento_hospitalar">Agendamento hospitalar</option><option value="agendada">Agendada</option><option value="concluida">Concluída</option><option value="cancelada">Cancelada</option></select></td></tr>`).join('')}</tbody></table></div>` : emptyState('Nenhuma solicitação','Solicitações cirúrgicas aparecerão aqui.')}</section></div>`;
 }
 
 async function renderTriageHome() {
   setPageTitle('Fila de triagem', 'Área de Triagem');
   await loadProfessionalBase();
-  const waiting = state.queue.filter(q => ['aguardando_triagem','em_triagem'].includes(q.stage));
+  const waiting = state.queue.filter(q => ['aguardando_triagem','em_triagem'].includes(q.stage) || (q.stage === 'chamado' && /triagem/i.test(q.destination || '')));
   $('#main-content').innerHTML = `<div class="page-stack"><div class="page-head"><div><h2>Fila de triagem</h2><p>Pacientes encaminhados para classificação e registro inicial.</p></div><button class="primary-button" data-view-jump="triage-new">Registrar triagem</button></div><section class="panel">${queueTable(waiting,'triagem')}</section></div>`;
+}
+
+const PRIORITY_RANK = { vermelho: 0, amarelo: 1, verde: 2, azul: 3 };
+const activeQueue = items => items.filter(q => q.stage !== 'finalizado');
+
+// Maior risco primeiro e, no mesmo risco, quem chegou antes. Finalizados vão para o fim.
+function sortQueue(items) {
+  const rank = q => q.stage === 'finalizado' ? 10 : PRIORITY_RANK[q.priority] ?? 0;
+  return [...items].sort((a, b) => rank(a) - rank(b) || String(a.createdAt).localeCompare(String(b.createdAt)));
+}
+
+function queueActions(q, mode) {
+  if (q.stage === 'finalizado') return '';
+  if (mode === 'triagem') return `<button class="small-button primary" data-action="triage-patient" data-id="${q.patientId}" data-queue-id="${q.id}">Triar</button>`;
+  const inConsultation = q.stage === 'em_consulta';
+  const stageButton = (stage, label, style = '') => `<button class="small-button ${style}" data-action="queue-stage" data-id="${q.id}" data-stage="${stage}">${label}</button>`;
+  const call = inConsultation ? '' : `<button class="small-button primary" data-action="call-patient" data-id="${q.patientId}" data-destination="${esc(q.destination || 'Consultório')}">Chamar</button>`;
+  const start = mode !== 'service' && !inConsultation ? stageButton('em_consulta', 'Iniciar') : '';
+  // O médico finaliza a consulta em andamento; atendimento e Admin também encerram quem foi embora.
+  const finish = mode !== 'doctor' || inConsultation ? stageButton('finalizado', 'Finalizar', 'success') : '';
+  return call + start + finish;
 }
 
 function queueTable(items, mode = 'generic') {
   if (!items.length) return emptyState('Fila vazia','Não há pacientes nesta etapa.');
-  return `<div class="table-wrap"><table><thead><tr><th>Código</th><th>Paciente</th><th>Tipo</th><th>Prioridade</th><th>Etapa</th><th>Destino</th><th>Chegada</th>${mode !== 'generic' ? '<th>Ações</th>' : ''}</tr></thead><tbody>${items.map(q => `<tr><td><strong>${esc(q.code)}</strong></td><td>${esc(q.patient?.name || '—')}</td><td>${esc(q.billing?.type === 'convenio' ? 'Convênio' : 'Particular')}</td><td><span class="badge ${badgeForStatus(q.priority)}">${esc(q.priority)}</span></td><td>${esc(statusLabel(q.stage))}</td><td>${esc(q.destination || '—')}</td><td>${formatDateTime(q.createdAt)}</td>${mode !== 'generic' ? `<td><div class="table-actions">${mode==='triagem' ? `<button class="small-button primary" data-action="triage-patient" data-id="${q.patientId}" data-queue-id="${q.id}">Triar</button>` : `<button class="small-button primary" data-action="call-patient" data-id="${q.patientId}" data-destination="${esc(q.destination || 'Consultório')}">Chamar</button>`}</div></td>` : ''}</tr>`).join('')}</tbody></table></div>`;
+  const withActions = mode !== 'generic';
+  return `<div class="table-wrap"><table><thead><tr><th>Código</th><th>Paciente</th><th>Tipo</th><th>Prioridade</th><th>Etapa</th><th>Destino</th><th>Chegada</th>${withActions ? '<th>Ações</th>' : ''}</tr></thead><tbody>${sortQueue(items).map(q => `<tr><td><strong>${esc(q.code)}</strong></td><td>${esc(q.patient?.name || '—')}</td><td>${esc(q.billing?.type === 'convenio' ? 'Convênio' : 'Particular')}</td><td><span class="badge ${badgeForStatus(q.priority)}">${esc(q.priority)}</span></td><td>${esc(statusLabel(q.stage))}</td><td>${esc(q.destination || '—')}</td><td>${formatDateTime(q.createdAt)}</td>${withActions ? `<td><div class="table-actions">${queueActions(q, mode)}</div></td>` : ''}</tr>`).join('')}</tbody></table></div>`;
 }
 
 async function renderTriageNew() {
@@ -672,12 +708,12 @@ function triageFormHtml(selectedPatientId = '') {
     <div class="field"><label>Sintomas</label><textarea id="triage-symptoms"></textarea></div>
     <div class="field"><label>Observações</label><textarea id="triage-observations"></textarea></div>
     <div><label style="display:block;font-weight:750;font-size:.86rem;margin-bottom:8px">Classificação de risco</label><div class="priority-grid">
-      ${priorityRadio('vermelho','Emergência','red')}${priorityRadio('amarelo','Atenção','yellow')}${priorityRadio('verde','Normal','green',true)}${priorityRadio('azul','Consulta','blue')}
+      ${priorityRadio('vermelho','Emergência','red',false,true)}${priorityRadio('amarelo','Atenção','yellow',false,true)}${priorityRadio('verde','Normal','green',false,true)}${priorityRadio('azul','Consulta','blue',false,true)}
     </div></div>
     <button class="primary-button" type="submit">Salvar triagem</button>
   </form>`;
 }
-function priorityRadio(value,label,cls,checked=false){return `<label class="priority-option ${cls}"><span><input type="radio" name="priority" value="${value}" ${checked?'checked':''}> <strong>${label}</strong></span><small>${value[0].toUpperCase()+value.slice(1)}</small></label>`;}
+function priorityRadio(value,label,cls,checked=false,required=false){return `<label class="priority-option ${cls}"><span><input type="radio" name="priority" value="${value}" ${checked?'checked':''} ${required?'required':''}> <strong>${label}</strong></span><small>${value[0].toUpperCase()+value.slice(1)}</small></label>`;}
 
 async function renderTriageHistory() {
   setPageTitle('Histórico de triagem', 'Área de Triagem');
@@ -688,7 +724,7 @@ async function renderTriageHistory() {
 async function renderServiceHome() {
   setPageTitle('Fila de pacientes', 'Atendimento');
   await loadProfessionalBase();
-  $('#main-content').innerHTML = `<div class="page-stack"><div class="page-head"><div><h2>Fila hospitalar</h2><p>Gerencie fluxo, destino e chamadas.</p></div><div class="page-actions"><button class="secondary-button" data-view-jump="service-calls">Chamada / TV</button><button class="primary-button" data-view-jump="service-new">Novo atendimento</button></div></div><div class="stats-grid">${statCard('Pacientes cadastrados',state.stats.patients,'users')}${statCard('Aguardando',state.stats.waiting,'clock')}${statCard('Em triagem',state.stats.inTriage,'activity')}${statCard('Em consulta',state.stats.inConsultation,'stethoscope')}</div><section class="panel">${queueTable(state.queue,'service')}</section></div>`;
+  $('#main-content').innerHTML = `<div class="page-stack"><div class="page-head"><div><h2>Fila hospitalar</h2><p>Gerencie fluxo, destino e chamadas.</p></div><div class="page-actions"><button class="secondary-button" data-view-jump="service-calls">Chamada / TV</button><button class="primary-button" data-view-jump="service-new">Novo atendimento</button></div></div><div class="stats-grid">${statCard('Pacientes cadastrados',state.stats.patients,'users')}${statCard('Aguardando',state.stats.waiting,'clock')}${statCard('Em triagem',state.stats.inTriage,'activity')}${statCard('Em consulta',state.stats.inConsultation,'stethoscope')}</div><section class="panel">${queueTable(activeQueue(state.queue),'service')}</section></div>`;
 }
 
 async function renderServiceNew() {
@@ -707,7 +743,7 @@ async function renderServiceNew() {
 async function renderServiceCalls() {
   setPageTitle('Chamada / TV', 'Atendimento');
   state.queue = await api('/api/queue');
-  $('#main-content').innerHTML = `<div class="page-stack"><div class="page-head"><div><h2>Chamar paciente</h2><p>Envie uma chamada para a TV e atualize o destino.</p></div><a class="primary-button" href="/tv" target="_blank" style="text-decoration:none">${icon('monitor')} Abrir TV</a></div><section class="panel">${queueTable(state.queue.filter(q => q.stage !== 'finalizado'),'service')}</section></div>`;
+  $('#main-content').innerHTML = `<div class="page-stack"><div class="page-head"><div><h2>Chamar paciente</h2><p>Envie uma chamada para a TV e atualize o destino.</p></div><a class="primary-button" href="/tv" target="_blank" style="text-decoration:none">${icon('monitor')} Abrir TV</a></div><section class="panel">${queueTable(activeQueue(state.queue),'service')}</section></div>`;
 }
 
 
@@ -887,7 +923,7 @@ function openSupplierModal() {
 async function renderAdminHome() {
   setPageTitle('Dashboard', 'Administração');
   await loadProfessionalBase();
-  $('#main-content').innerHTML = `<div class="page-stack"><div class="page-head"><div><h2>Visão administrativa</h2><p>Indicadores operacionais do protótipo SENTINELA HMV.</p></div></div><div class="stats-grid">${statCard('Pacientes',state.stats.patients,'users')}${statCard('Consultas hoje',state.stats.appointmentsToday,'calendar')}${statCard('Fila atual',state.stats.waiting,'activity')}${statCard('Exames cadastrados',state.stats.exams,'flask')}${statCard('Cirurgias/avaliações',state.stats.surgeries,'scissors')}${statCard('Chamadas TV',state.stats.calls,'tv')}${statCard('Em triagem',state.stats.inTriage,'activity')}${statCard('Em consulta',state.stats.inConsultation,'stethoscope')}</div><section class="panel"><div class="panel-head"><div><h3>Fila atual</h3><p>Visão consolidada para administração.</p></div></div>${queueTable(state.queue)}</section><div class="info-note">As contas, profissionais, CRM/RQE, horários e dados clínicos deste projeto são dados de demonstração e não representam cadastro oficial validado do HMV.</div></div>`;
+  $('#main-content').innerHTML = `<div class="page-stack"><div class="page-head"><div><h2>Visão administrativa</h2><p>Indicadores operacionais do protótipo SENTINELA HMV.</p></div></div><div class="stats-grid">${statCard('Pacientes',state.stats.patients,'users')}${statCard('Consultas hoje',state.stats.appointmentsToday,'calendar')}${statCard('Fila atual',state.stats.waiting,'activity')}${statCard('Exames cadastrados',state.stats.exams,'flask')}${statCard('Cirurgias/avaliações',state.stats.surgeries,'scissors')}${statCard('Chamadas TV',state.stats.calls,'tv')}${statCard('Em triagem',state.stats.inTriage,'activity')}${statCard('Em consulta',state.stats.inConsultation,'stethoscope')}</div><section class="panel"><div class="panel-head"><div><h3>Fila atual</h3><p>Visão consolidada para administração.</p></div></div>${queueTable(activeQueue(state.queue))}</section><div class="info-note">As contas, profissionais, CRM/RQE, horários e dados clínicos deste projeto são dados de demonstração e não representam cadastro oficial validado do HMV.</div></div>`;
 }
 
 async function renderAdminPatients(){setPageTitle('Pacientes','Administração'); await renderPatients(); setPageTitle('Pacientes','Administração');}
@@ -927,10 +963,9 @@ async function openProfessionalModal() {
     </form>`, 'Administração de acessos');
   } catch (err) { toast(err.message, 'error'); }
 }
-async function renderAdminAppointments(){setPageTitle('Consultas','Administração'); state.appointments=await api('/api/appointments'); $('#main-content').innerHTML=`<div class="page-stack"><div class="page-head"><div><h2>Consultas</h2><p>Agenda geral do sistema.</p></div></div><section class="panel">${state.appointments.length?appointmentTable(state.appointments,true):emptyState('Nenhuma consulta','Ainda não há consultas cadastradas.')}</section></div>`;}
 async function renderAdminExams(){setPageTitle('Exames','Administração'); await renderDoctorExams(); setPageTitle('Exames','Administração');}
 async function renderAdminSurgeries(){setPageTitle('Cirurgias','Administração'); await renderDoctorSurgeries(); setPageTitle('Cirurgias','Administração');}
-async function renderAdminQueue(){setPageTitle('Fila hospitalar','Administração'); state.queue=await api('/api/queue'); $('#main-content').innerHTML=`<div class="page-stack"><div class="page-head"><div><h2>Fila hospitalar</h2><p>Todos os registros ativos e históricos simples da fila.</p></div></div><section class="panel">${queueTable(state.queue)}</section></div>`;}
+async function renderAdminQueue(){setPageTitle('Fila hospitalar','Administração'); state.queue=await api('/api/queue'); $('#main-content').innerHTML=`<div class="page-stack"><div class="page-head"><div><h2>Fila hospitalar</h2><p>Todos os registros ativos e históricos simples da fila.</p></div></div><section class="panel">${queueTable(state.queue, 'admin')}</section></div>`;}
 async function renderAdminAudit(){setPageTitle('Logs de auditoria','Administração'); const items=await api('/api/admin/audit'); $('#main-content').innerHTML=`<div class="page-stack"><div class="page-head"><div><h2>Logs de auditoria</h2><p>Ações importantes registradas pelo backend.</p></div></div><section class="panel">${items.length?`<div class="table-wrap"><table><thead><tr><th>Data</th><th>Perfil</th><th>Ação</th><th>Relacionado</th></tr></thead><tbody>${items.map(x=>`<tr><td>${formatDateTime(x.createdAt)}</td><td>${esc(roleLabel(x.role))}</td><td>${esc(x.action)}</td><td>${esc(x.relatedId||'—')}</td></tr>`).join('')}</tbody></table></div>`:emptyState('Sem logs','Os registros de auditoria aparecerão aqui.')}</section></div>`;}
 
 function renderNotFound(){setPageTitle('Página não encontrada'); $('#main-content').innerHTML=emptyState('Página não encontrada','Selecione outra opção no menu.');}
@@ -978,8 +1013,7 @@ function bindStaticEvents() {
   $('#mobile-overlay').addEventListener('click', () => { $('#sidebar').classList.remove('open'); $('#mobile-overlay').classList.add('hidden'); });
   $('#user-menu-button').addEventListener('click', () => $('#user-dropdown').classList.toggle('hidden'));
   $('#logout-button').addEventListener('click', doLogout);
-  $('#profile-shortcut').addEventListener('click', () => { $('#user-dropdown').classList.add('hidden'); navigate(state.role === 'medico' ? 'patients' : menuByRole[state.role]?.[0]?.[0]); });
-  $('#notification-button').addEventListener('click', showNotifications);
+  $('#profile-shortcut').addEventListener('click', () => { $('#user-dropdown').classList.add('hidden'); navigate('profile'); });
 
   $$('.password-toggle').forEach(btn => btn.addEventListener('click', () => {
     const input = document.getElementById(btn.dataset.target);
@@ -1034,10 +1068,6 @@ async function doLogout() {
   resetToLogin('Sessão encerrada.');
 }
 
-function showNotifications() {
-  toast('Não há notificações novas neste perfil.');
-}
-
 async function handleMainClick(e) {
   const jump = e.target.closest('[data-view-jump]'); if (jump) return navigate(jump.dataset.viewJump);
   const retry = e.target.closest('[data-action="retry-view"]'); if (retry) return navigate(state.currentView);
@@ -1064,12 +1094,24 @@ async function handleMainClick(e) {
   }
   const newPatient = e.target.closest('[data-action="new-patient"]'); if (newPatient) return openPatientModal();
   const editPatient = e.target.closest('[data-action="edit-patient"]'); if (editPatient) return openPatientModal(editPatient.dataset.id);
-  const doctor = e.target.closest('[data-action="book-doctor"]'); if (doctor) return openAppointmentModal(doctor.dataset.doctorId);
-  const exam = e.target.closest('[data-action="book-exam"]'); if (exam) return openExamModal(exam.dataset.examId);
-  const surgery = e.target.closest('[data-action="request-surgery"]'); if (surgery) return openSurgeryModal(surgery.dataset.doctorId);
+  if (e.target.closest('[data-action="new-appointment"]')) return run(openAppointmentModal);
+  if (e.target.closest('[data-action="new-exam"]')) return run(openExamModal);
+  if (e.target.closest('[data-action="new-surgery"]')) return run(openSurgeryModal);
+  const chart = e.target.closest('[data-action="view-chart"]'); if (chart) return run(() => openPatientChart(chart.dataset.id));
+  const triageDetail = e.target.closest('[data-action="view-triage"]'); if (triageDetail) return showTriageDetails(triageDetail.dataset.id);
+  const move = e.target.closest('[data-action="queue-stage"]');
+  if (move) {
+    const { id, stage } = move.dataset;
+    if (stage === 'finalizado' && !window.confirm('Finalizar este atendimento? O paciente sai da fila.')) return;
+    return run(async () => {
+      await api(`/api/queue/${encodeURIComponent(id)}`, { method:'PATCH', body:{ stage } });
+      toast(stage === 'finalizado' ? 'Atendimento finalizado.' : 'Consulta iniciada.', 'success');
+      await navigate(state.currentView);
+    });
+  }
   const patient = e.target.closest('[data-action="view-patient"]'); if (patient) return showPatientDetails(patient.dataset.id);
-  const medRecord = e.target.closest('[data-action="new-medical-record"]'); if (medRecord) return openMedicalRecordModal(medRecord.dataset.id);
-  const rx = e.target.closest('[data-action="new-prescription"]'); if (rx) return openPrescriptionModal();
+  const medRecord = e.target.closest('[data-action="new-medical-record"]'); if (medRecord) return run(() => openMedicalRecordModal(medRecord.dataset.id));
+  const rx = e.target.closest('[data-action="new-prescription"]'); if (rx) return run(openPrescriptionModal);
   const triage = e.target.closest('[data-action="triage-patient"]'); if (triage) {
     state.patients = state.patients.length ? state.patients : await api('/api/patients');
     setPageTitle('Registrar triagem','Área de Triagem');
@@ -1088,10 +1130,6 @@ async function handleMainClick(e) {
 }
 
 function handleMainInput(e) {
-  if (e.target.id === 'doctor-search') {
-    const q = e.target.value.toLowerCase();
-    $$('#doctor-grid [data-doctor-search]').forEach(card => card.classList.toggle('hidden', !card.dataset.doctorSearch.includes(q)));
-  }
   if (e.target.id === 'patient-search') {
     const q = e.target.value.toLowerCase();
     $$('#patients-table-body [data-patient-search]').forEach(row => row.classList.toggle('hidden', !row.dataset.patientSearch.includes(q)));
@@ -1114,18 +1152,31 @@ async function handleMainChange(e) {
 async function handleMainSubmit(e) {
   if (e.target.id === 'donation-form') {
     e.preventDefault();
-    try { await api('/api/blood-donations',{method:'POST',body:{date:$('#donation-date').value,time:$('#donation-time').value,unit:$('#donation-unit').value}}); toast('Doação agendada.','success'); await navigate('donations'); } catch(err){toast(err.message,'error');}
+    await submitOnce(e.target, async () => {
+      await api('/api/blood-donations',{method:'POST',body:{patientId:$('#donation-patient').value,date:$('#donation-date').value,time:$('#donation-time').value}});
+      toast('Doação agendada.','success');
+      await navigate(state.currentView);
+    });
   }
   if (e.target.id === 'triage-form') {
     e.preventDefault();
-    const priority = $('input[name="priority"]:checked', e.target)?.value || 'verde';
+    const priority = $('input[name="priority"]:checked', e.target)?.value || '';
     const body = { patientId:$('#triage-patient').value,bloodPressure:$('#triage-bp').value,heartRate:$('#triage-hr').value,respiratoryRate:$('#triage-rr').value,temperature:$('#triage-temp').value,saturation:$('#triage-sat').value,weight:$('#triage-weight').value,height:$('#triage-height').value,allergies:$('#triage-allergies').value,complaint:$('#triage-complaint').value,symptoms:$('#triage-symptoms').value,observations:$('#triage-observations').value,priority };
-    try { await api('/api/triage',{method:'POST',body}); toast('Triagem registrada.','success'); await navigate(state.role==='triagem'?'triage-history':'doctor-triage'); } catch(err){toast(err.message,'error');}
+    await submitOnce(e.target, async () => {
+      await api('/api/triage',{method:'POST',body});
+      toast('Triagem registrada e fila atualizada.','success');
+      await navigate(state.role==='triagem'?'triage-history':'doctor-triage');
+    });
   }
   if (e.target.id === 'queue-form') {
     e.preventDefault();
     const priority = $('input[name="priority"]:checked', e.target)?.value || 'verde';
-    try { await api('/api/queue',{method:'POST',body:{patientId:$('#queue-patient').value,destination:$('#queue-destination').value,stage:$('#queue-stage').value,priority,...billingPayload('queue')}}); toast('Paciente adicionado à fila.','success'); await navigate('service-home'); } catch(err){toast(err.message,'error');}
+    const body = {patientId:$('#queue-patient').value,destination:$('#queue-destination').value,stage:$('#queue-stage').value,priority,...billingPayload('queue')};
+    await submitOnce(e.target, async () => {
+      await api('/api/queue',{method:'POST',body});
+      toast('Paciente adicionado à fila.','success');
+      await navigate('service-home');
+    });
   }
   if (e.target.id === 'inventory-entry-form') {
     e.preventDefault();
@@ -1147,20 +1198,7 @@ async function handleModalClick(e) {
   if (slot) {
     $$('.slot-button', $('#slot-area')).forEach(x => x.classList.remove('selected'));
     slot.classList.add('selected');
-    $('#confirm-appointment').dataset.time = slot.dataset.time;
-    $('#confirm-appointment').disabled = false;
-    return;
-  }
-  const confirm = e.target.closest('#confirm-appointment');
-  if (confirm) {
-    const date = $('#appt-date').value;
-    const time = confirm.dataset.time;
-    if (!date || !time) return toast('Selecione data e horário.','error');
-    confirm.disabled = true; confirm.textContent = 'Confirmando...';
-    try {
-      await api('/api/appointments',{method:'POST',body:{doctorId:confirm.dataset.doctorId,date,time,reason:$('#appt-reason').value,...billingPayload('appt')}});
-      closeModal(); toast('Consulta agendada com sucesso.','success'); await navigate('bookings');
-    } catch(err){toast(err.message,'error'); confirm.disabled=false; confirm.textContent='Confirmar consulta';}
+    $('#appointment-form').dataset.time = slot.dataset.time;
   }
 }
 
@@ -1172,10 +1210,9 @@ async function handleModalChange(e) {
   }
   const billing = e.target.closest('[data-billing-prefix]');
   if (billing) toggleBillingFields(billing.dataset.billingPrefix);
-  if (e.target.id === 'appt-date') {
-    const btn = $('#confirm-appointment'); btn.disabled = true; btn.dataset.time = '';
-    await loadAvailability(btn.dataset.doctorId, e.target.value);
-  }
+  if (e.target.id === 'appt-date' || e.target.id === 'appt-doctor') await run(loadAvailability);
+  if (e.target.id === 'exam-id') updateExamDoctors();
+  if (e.target.id === 'rx-patient') showPrescriptionAllergies(e.target.value);
 }
 
 async function handleModalSubmit(e) {
@@ -1214,17 +1251,31 @@ async function handleModalSubmit(e) {
     } finally { button.disabled = false; }
     return;
   }
+  if (e.target.id === 'appointment-form') {
+    e.preventDefault();
+    const form = e.target;
+    if (!form.dataset.time) return toast('Escolha um horário.','error');
+    const body = {patientId:$('#appt-patient').value,doctorId:$('#appt-doctor').value,date:$('#appt-date').value,time:form.dataset.time,reason:$('#appt-reason').value,...billingPayload('appt')};
+    await submitOnce(form, async () => {
+      await api('/api/appointments',{method:'POST',body});
+      closeModal(); toast('Consulta agendada.','success'); await navigate(state.currentView);
+    });
+  }
   if (e.target.id === 'exam-booking-form') {
     e.preventDefault();
-    const exam = state.exams.find(x => x.id === e.target.dataset.examId);
-    try {
-      await api('/api/exam-bookings',{method:'POST',body:{examId:exam.id,doctorId:$('#exam-doctor').value,date:$('#exam-date').value,time:$('#exam-time').value,medicalOrderConfirmed:exam.requiresMedicalOrder ? $('#medical-order-confirmed').checked : false,...billingPayload('exam')}});
-      closeModal(); toast('Exame solicitado.','success'); await navigate('bookings');
-    } catch(err){toast(err.message,'error');}
+    const body = {patientId:$('#exam-patient').value,examId:$('#exam-id').value,doctorId:$('#exam-doctor').value,date:$('#exam-date').value,time:$('#exam-time').value,...billingPayload('exam')};
+    await submitOnce(e.target, async () => {
+      await api('/api/exam-bookings',{method:'POST',body});
+      closeModal(); toast('Exame solicitado.','success'); await navigate(state.currentView);
+    });
   }
   if (e.target.id === 'surgery-request-form') {
     e.preventDefault();
-    try { await api('/api/surgery-requests',{method:'POST',body:{doctorId:e.target.dataset.doctorId,reason:$('#surgery-reason').value,preferredDate:$('#surgery-date').value,...billingPayload('surgery')}}); closeModal(); toast('Solicitação enviada para avaliação.','success'); await navigate('bookings'); } catch(err){toast(err.message,'error');}
+    const body = {patientId:$('#surgery-patient').value,doctorId:$('#surgery-doctor').value,reason:$('#surgery-reason').value,preferredDate:$('#surgery-date').value,...billingPayload('surgery')};
+    await submitOnce(e.target, async () => {
+      await api('/api/surgery-requests',{method:'POST',body});
+      closeModal(); toast('Solicitação enviada para avaliação.','success'); await navigate(state.currentView);
+    });
   }
   if (e.target.id === 'medical-record-form') {
     e.preventDefault();
