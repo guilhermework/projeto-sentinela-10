@@ -59,7 +59,7 @@ const ICONS = {
 
 function icon(name, cls = '') {
   const path = ICONS[name] || ICONS.file;
-  return `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${path}</svg>`;
+  return `<svg class="icon ${cls}" viewBox="0 0 24 24" aria-hidden="true">${path}</svg>`;
 }
 
 function applyIcons(root = document) {
@@ -79,10 +79,8 @@ function esc(value = '') {
 }
 
 function formatDate(date) {
-  if (!date) return '—';
-  const [y,m,d] = date.split('-');
-  if (!y || !m || !d) return date;
-  return `${d}/${m}/${y}`;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date || '');
+  return match ? `${match[3]}/${match[2]}/${match[1]}` : '—';
 }
 
 function formatDateTime(iso) {
@@ -135,7 +133,7 @@ async function api(url, options = {}) {
   let data = null;
   try { data = await res.json(); } catch { data = null; }
   if (res.status === 401 && state.user) {
-    resetToLogin();
+    resetToLogin('Sua sessão expirou. Entre novamente.');
     throw new Error(data?.error || 'Sua sessão expirou.');
   }
   if (!res.ok) throw new Error(data?.error || 'Não foi possível concluir a operação.');
@@ -184,11 +182,14 @@ function showApp() {
   buildMenu();
 }
 
-function resetToLogin() {
+function resetToLogin(notice) {
   state.user = null;
-  state.role = null;
-  state.currentView = null;
+  if (notice) sessionStorage.setItem('sentinela-notice', notice);
+  $('#professional-login-form').reset();
+  closeModal();
   showAuth();
+  // Recarregar descarta dados de pacientes da memória e da página, além de requisições pendentes.
+  location.reload();
 }
 
 const menuByRole = {
@@ -318,8 +319,8 @@ async function renderPatientHome() {
         <section class="panel">
           <div class="panel-head"><div><h3>Próximos atendimentos</h3><p>Consultas e exames que estão mais próximos.</p></div></div>
           <div class="panel-body">
-            ${upcoming ? `<div class="service-item"><div><h3>${esc(upcoming.doctor?.specialty || 'Consulta')}</h3><p>${esc(upcoming.doctor?.name || '')} • ${formatDate(upcoming.date)} às ${esc(upcoming.time)}</p></div><span class="badge green">${statusLabel(upcoming.status)}</span></div>` : emptyState('Nenhuma consulta agendada','Quando você marcar uma consulta, ela aparecerá aqui.')}
-            ${nextExam ? `<div class="service-item" style="margin-top:10px"><div><h3>${esc(nextExam.exam?.name || 'Exame')}</h3><p>${formatDate(nextExam.date)} às ${esc(nextExam.time || '—')}</p></div><span class="badge ${badgeForStatus(nextExam.status)}">${statusLabel(nextExam.status)}</span></div>` : ''}
+            ${upcoming ? `<div class="service-item"><div><h3>${esc(upcoming.doctor?.specialty || 'Consulta')}</h3><p>${esc(upcoming.doctor?.name || '')} • ${formatDate(upcoming.date)} às ${esc(upcoming.time)}</p></div><span class="badge green">${esc(statusLabel(upcoming.status))}</span></div>` : emptyState('Nenhuma consulta agendada','Quando você marcar uma consulta, ela aparecerá aqui.')}
+            ${nextExam ? `<div class="service-item" style="margin-top:10px"><div><h3>${esc(nextExam.exam?.name || 'Exame')}</h3><p>${formatDate(nextExam.date)} às ${esc(nextExam.time || '—')}</p></div><span class="badge ${badgeForStatus(nextExam.status)}">${esc(statusLabel(nextExam.status))}</span></div>` : ''}
           </div>
         </section>
         <section class="panel">
@@ -448,7 +449,7 @@ async function renderDonations() {
           <button class="primary-button" type="submit">Agendar doação</button>
         </form>
       </div></section>
-      <section class="panel"><div class="panel-head"><h3>Meus agendamentos</h3></div><div class="panel-body">${donations.length ? donations.map(d => `<div class="service-item"><div><h3>${formatDate(d.date)} às ${esc(d.time)}</h3><p>${esc(d.unit)}</p></div><span class="badge green">${statusLabel(d.status)}</span></div>`).join('') : emptyState('Nenhuma doação agendada','Seus agendamentos aparecerão aqui.')}</div></section>
+      <section class="panel"><div class="panel-head"><h3>Meus agendamentos</h3></div><div class="panel-body">${donations.length ? donations.map(d => `<div class="service-item"><div><h3>${formatDate(d.date)} às ${esc(d.time)}</h3><p>${esc(d.unit)}</p></div><span class="badge green">${esc(statusLabel(d.status))}</span></div>`).join('') : emptyState('Nenhuma doação agendada','Seus agendamentos aparecerão aqui.')}</div></section>
     </div>
   </div>`;
 }
@@ -636,13 +637,13 @@ function openPrescriptionModal() {
 async function renderDoctorExams() {
   setPageTitle('Exames', 'Área médica');
   state.examBookings = await api('/api/exam-bookings');
-  $('#main-content').innerHTML = `<div class="page-stack"><div class="page-head"><div><h2>Exames solicitados/agendados</h2><p>Acompanhe solicitações relacionadas aos pacientes.</p></div></div><section class="panel">${state.examBookings.length ? `<div class="table-wrap"><table><thead><tr><th>Paciente</th><th>Exame</th><th>Data</th><th>Profissional</th><th>Status</th></tr></thead><tbody>${state.examBookings.map(x => `<tr><td>${esc(x.patient?.name || '—')}</td><td>${esc(x.exam?.name || '—')}</td><td>${formatDate(x.date)} ${esc(x.time || '')}</td><td>${esc(x.doctor?.name || '—')}</td><td><span class="badge ${badgeForStatus(x.status)}">${statusLabel(x.status)}</span></td></tr>`).join('')}</tbody></table></div>` : emptyState('Nenhum exame cadastrado','Solicitações de exames aparecerão aqui.')}</section></div>`;
+  $('#main-content').innerHTML = `<div class="page-stack"><div class="page-head"><div><h2>Exames solicitados/agendados</h2><p>Acompanhe solicitações relacionadas aos pacientes.</p></div></div><section class="panel">${state.examBookings.length ? `<div class="table-wrap"><table><thead><tr><th>Paciente</th><th>Exame</th><th>Data</th><th>Profissional</th><th>Status</th></tr></thead><tbody>${state.examBookings.map(x => `<tr><td>${esc(x.patient?.name || '—')}</td><td>${esc(x.exam?.name || '—')}</td><td>${formatDate(x.date)} ${esc(x.time || '')}</td><td>${esc(x.doctor?.name || '—')}</td><td><span class="badge ${badgeForStatus(x.status)}">${esc(statusLabel(x.status))}</span></td></tr>`).join('')}</tbody></table></div>` : emptyState('Nenhum exame cadastrado','Solicitações de exames aparecerão aqui.')}</section></div>`;
 }
 
 async function renderDoctorSurgeries() {
   setPageTitle('Cirurgias', 'Área médica');
   state.surgeries = await api('/api/surgery-requests');
-  $('#main-content').innerHTML = `<div class="page-stack"><div class="page-head"><div><h2>Avaliações cirúrgicas</h2><p>Analise solicitações e atualize o fluxo administrativo/clínico.</p></div></div><section class="panel">${state.surgeries.length ? `<div class="table-wrap"><table><thead><tr><th>Paciente</th><th>Especialidade</th><th>Cirurgião</th><th>Data preferencial</th><th>Status</th><th>Ações</th></tr></thead><tbody>${state.surgeries.map(s => `<tr><td>${esc(s.patient?.name || '—')}</td><td>${esc(s.specialty)}</td><td>${esc(s.doctor?.name || '—')}</td><td>${formatDate(s.preferredDate)}</td><td><span class="badge ${badgeForStatus(s.status)}">${statusLabel(s.status)}</span></td><td><select class="small-button" data-action="surgery-status" data-id="${s.id}"><option value="">Alterar status</option><option value="aguardando_avaliacao">Aguardando avaliação</option><option value="exames_pre_operatorios">Exames pré-operatórios</option><option value="autorizada">Autorizada</option><option value="agendamento_hospitalar">Agendamento hospitalar</option><option value="agendada">Agendada</option><option value="concluida">Concluída</option><option value="cancelada">Cancelada</option></select></td></tr>`).join('')}</tbody></table></div>` : emptyState('Nenhuma solicitação','Solicitações cirúrgicas aparecerão aqui.')}</section></div>`;
+  $('#main-content').innerHTML = `<div class="page-stack"><div class="page-head"><div><h2>Avaliações cirúrgicas</h2><p>Analise solicitações e atualize o fluxo administrativo/clínico.</p></div></div><section class="panel">${state.surgeries.length ? `<div class="table-wrap"><table><thead><tr><th>Paciente</th><th>Especialidade</th><th>Cirurgião</th><th>Data preferencial</th><th>Status</th><th>Ações</th></tr></thead><tbody>${state.surgeries.map(s => `<tr><td>${esc(s.patient?.name || '—')}</td><td>${esc(s.specialty)}</td><td>${esc(s.doctor?.name || '—')}</td><td>${formatDate(s.preferredDate)}</td><td><span class="badge ${badgeForStatus(s.status)}">${esc(statusLabel(s.status))}</span></td><td><select class="small-button" data-action="surgery-status" data-id="${s.id}"><option value="">Alterar status</option><option value="aguardando_avaliacao">Aguardando avaliação</option><option value="exames_pre_operatorios">Exames pré-operatórios</option><option value="autorizada">Autorizada</option><option value="agendamento_hospitalar">Agendamento hospitalar</option><option value="agendada">Agendada</option><option value="concluida">Concluída</option><option value="cancelada">Cancelada</option></select></td></tr>`).join('')}</tbody></table></div>` : emptyState('Nenhuma solicitação','Solicitações cirúrgicas aparecerão aqui.')}</section></div>`;
 }
 
 async function renderTriageHome() {
@@ -1023,9 +1024,14 @@ async function professionalLogin(e) {
 
 
 async function doLogout() {
-  try { await api('/api/auth/logout', { method:'POST' }); } catch {}
-  resetToLogin();
-  toast('Sessão encerrada.');
+  try {
+    await api('/api/auth/logout', { method:'POST' });
+  } catch {
+    // Com 401, api() já encerrou a tela. Nos demais erros a sessão continua ativa no servidor.
+    if (state.user) toast('Não foi possível sair. Verifique a conexão e tente novamente.', 'error');
+    return;
+  }
+  resetToLogin('Sessão encerrada.');
 }
 
 function showNotifications() {
@@ -1273,6 +1279,11 @@ async function boot() {
   setTheme(localStorage.getItem('sentinela-theme') || 'light');
   applyIcons();
   bindStaticEvents();
+  const notice = sessionStorage.getItem('sentinela-notice');
+  if (notice) {
+    sessionStorage.removeItem('sentinela-notice');
+    toast(notice);
+  }
   try {
     const me = await api('/api/me');
     await initAuthenticatedSession(me);

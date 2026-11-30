@@ -112,6 +112,27 @@ function allowRoles(...roles) {
   });
 }
 
+// Quem pode ver listagens com dados de pacientes e quem pode ver conteúdo clínico.
+const CARE_ROLES = ['medico', 'triagem', 'atendimento', 'admin'];
+const CLINICAL_ROLES = ['medico', 'admin'];
+
+const SURGERY_STATUSES = ['aguardando_avaliacao', 'exames_pre_operatorios', 'autorizada', 'agendamento_hospitalar', 'agendada', 'concluida', 'cancelada'];
+
+const REQUEST_TRANSITIONS = {
+  pendente: ['em_analise', 'aprovada', 'recusada'],
+  em_analise: ['aprovada', 'recusada'],
+  aprovada: ['entregue', 'recusada'],
+  entregue: [],
+  recusada: []
+};
+
+// Devolve o número inteiro (>= min) ou null. Texto vazio, booleanos e listas não contam como número.
+function wholeNumber(value, min) {
+  const isNumeric = typeof value === 'number' || (typeof value === 'string' && value.trim() !== '');
+  const number = isNumeric ? Number(value) : NaN;
+  return Number.isSafeInteger(number) && number >= min ? number : null;
+}
+
 function audit(db, req, action, relatedId = null, details = null) {
   db.auditLogs.push({
     id: uid('log'),
@@ -298,11 +319,12 @@ initializeDb();
 app.post('/api/auth/professional-login', async (req, res) => {
   const username = String(req.body.username || '').trim().toUpperCase();
   const password = String(req.body.password || '');
+  const candidate = readDb().professionals.find(p => p.username === username && p.active !== false);
+  const passwordOk = candidate && await bcrypt.compare(password, candidate.passwordHash);
+  // O banco só é lido para gravação depois do await; uma cópia anterior apagaria gravações feitas nesse intervalo.
   const db = readDb();
-  const prof = db.professionals.find(p => p.username === username && p.active !== false);
-  if (!prof || !(await bcrypt.compare(password, prof.passwordHash))) {
-    return res.status(401).json({ error: 'Usuário ou senha inválidos.' });
-  }
+  const prof = passwordOk && db.professionals.find(p => p.id === candidate.id && p.active !== false);
+  if (!prof) return res.status(401).json({ error: 'Usuário ou senha inválidos.' });
   req.session.user = { id: prof.id, role: prof.role, type: 'professional' };
   audit(db, req, 'login_profissional', prof.id);
   writeDb(db);
@@ -403,7 +425,7 @@ app.post('/api/appointments', allowRoles('admin','atendimento'), (req, res) => {
   res.status(201).json(appointment);
 });
 
-app.get('/api/appointments', requireAuth, (req, res) => {
+app.get('/api/appointments', allowRoles(...CARE_ROLES), (req, res) => {
   const db = readDb();
   const items = req.session.user.role === 'medico' && req.session.user.doctorId
     ? db.appointments.filter(a => a.doctorId === req.session.user.doctorId)
@@ -453,7 +475,7 @@ app.post('/api/exam-bookings', allowRoles('medico','admin'), (req, res) => {
   res.status(201).json(booking);
 });
 
-app.get('/api/exam-bookings', requireAuth, (req, res) => {
+app.get('/api/exam-bookings', allowRoles(...CARE_ROLES), (req, res) => {
   const db = readDb();
   res.json(db.examBookings.map(x => ({
     ...x,
@@ -486,7 +508,7 @@ app.post('/api/surgery-requests', allowRoles('medico','admin'), (req, res) => {
   res.status(201).json(item);
 });
 
-app.get('/api/surgery-requests', requireAuth, (req, res) => {
+app.get('/api/surgery-requests', allowRoles(...CARE_ROLES), (req, res) => {
   const db = readDb();
   res.json(db.surgeryRequests.map(x => ({
     ...x,
@@ -499,7 +521,9 @@ app.patch('/api/surgery-requests/:id/status', allowRoles('medico','admin'), (req
   const db = readDb();
   const item = db.surgeryRequests.find(x => x.id === req.params.id);
   if (!item) return res.status(404).json({ error: 'Solicitação não encontrada.' });
-  item.status = String(req.body.status || item.status);
+  const status = String(req.body.status || '');
+  if (!SURGERY_STATUSES.includes(status)) return res.status(400).json({ error: 'Status inválido.' });
+  item.status = status;
   item.updatedAt = nowIso();
   audit(db, req, 'alterar_status_cirurgia', item.id, { status: item.status });
   writeDb(db);
@@ -524,7 +548,7 @@ app.post('/api/blood-donations', allowRoles('atendimento','admin'), (req, res) =
   res.status(201).json(item);
 });
 
-app.get('/api/blood-donations', requireAuth, (req, res) => {
+app.get('/api/blood-donations', allowRoles(...CARE_ROLES), (req, res) => {
   const db = readDb();
   res.json(db.bloodDonations.map(x => ({ ...x, patient: publicPatient(db.patients.find(p => p.id === x.patientId)) })));
 });
@@ -536,7 +560,6 @@ app.get('/api/professionals', allowRoles('admin'), (req, res) => {
 });
 
 app.post('/api/professionals', allowRoles('admin'), async (req, res) => {
-  const db = readDb();
   const displayName = String(req.body.displayName || '').trim();
   const username = String(req.body.username || '').trim().toUpperCase();
   const password = String(req.body.password || '');
@@ -547,6 +570,10 @@ app.post('/api/professionals', allowRoles('admin'), async (req, res) => {
   if (!/^[A-Z0-9._-]{3,32}$/.test(username)) return res.status(400).json({ error: 'Usuário deve ter de 3 a 32 letras, números, pontos, hífens ou sublinhados.' });
   if (password.length < 8 || password.length > 72) return res.status(400).json({ error: 'A senha deve ter de 8 a 72 caracteres.' });
   if (!allowedRoles.includes(role)) return res.status(400).json({ error: 'Perfil profissional inválido.' });
+
+  const passwordHash = await bcrypt.hash(password, 10);
+  // A partir daqui não pode haver await: ler, validar e gravar precisam acontecer de uma só vez.
+  const db = readDb();
   if (db.professionals.some(p => p.username === username)) return res.status(409).json({ error: 'Este usuário já existe.' });
 
   let specialty = '';
@@ -560,7 +587,7 @@ app.post('/api/professionals', allowRoles('admin'), async (req, res) => {
 
   const professional = {
     id: uid('prof'), username, displayName,
-    passwordHash: await bcrypt.hash(password, 10),
+    passwordHash,
     role, active: true, createdBy: req.session.user.id, createdAt: nowIso()
   };
 
@@ -807,12 +834,12 @@ app.post('/api/prescriptions', allowRoles('medico','admin'), (req, res) => {
   res.status(201).json(prescription);
 });
 
-app.get('/api/prescriptions', requireAuth, (req, res) => {
+app.get('/api/prescriptions', allowRoles(...CLINICAL_ROLES), (req, res) => {
   const db = readDb();
   res.json(db.prescriptions.map(x => ({ ...x, patient: publicPatient(db.patients.find(p => p.id === x.patientId)) })));
 });
 
-app.get('/api/results', requireAuth, (req, res) => {
+app.get('/api/results', allowRoles(...CLINICAL_ROLES), (req, res) => {
   const db = readDb();
   res.json(db.results);
 });
@@ -919,15 +946,17 @@ app.post('/api/inventory/items', allowRoles('almoxarifado','admin'), (req, res) 
   const db = readDb();
   const name = String(req.body.name || '').trim();
   if (!name) return res.status(400).json({ error: 'Informe o nome do material.' });
+  const [quantity, minStock, maxStock] = ['quantity', 'minStock', 'maxStock'].map(key => wholeNumber(req.body[key] || 0, 0));
+  if ([quantity, minStock, maxStock].includes(null)) return res.status(400).json({ error: 'Quantidade e estoques mínimo e máximo devem ser números inteiros, sem valores negativos.' });
   const item = {
     id: uid('inv'),
     code: makeInventoryCode(db),
     name,
     category: String(req.body.category || 'Outros'),
     unit: String(req.body.unit || 'unidade'),
-    quantity: Math.max(0, Number(req.body.quantity || 0)),
-    minStock: Math.max(0, Number(req.body.minStock || 0)),
-    maxStock: Math.max(0, Number(req.body.maxStock || 0)),
+    quantity,
+    minStock,
+    maxStock,
     location: String(req.body.location || ''),
     supplierId: String(req.body.supplierId || ''),
     notes: String(req.body.notes || ''),
@@ -958,8 +987,9 @@ app.post('/api/inventory/movements', allowRoles('almoxarifado','admin'), (req, r
   const item = db.inventoryItems.find(x => x.id === String(req.body.itemId || '') && x.active !== false);
   if (!item) return res.status(404).json({ error: 'Material não encontrado.' });
   const type = String(req.body.type || '');
-  const quantity = Math.max(0, Number(req.body.quantity || 0));
   if (!['entrada','saida','devolucao','ajuste'].includes(type)) return res.status(400).json({ error: 'Tipo de movimentação inválido.' });
+  const quantity = type === 'ajuste' ? 0 : wholeNumber(req.body.quantity, 1);
+  if (quantity === null) return res.status(400).json({ error: 'Informe uma quantidade inteira maior que zero.' });
 
   const previousQuantity = Number(item.quantity || 0);
   let newQuantity = previousQuantity;
@@ -969,8 +999,8 @@ app.post('/api/inventory/movements', allowRoles('almoxarifado','admin'), (req, r
     newQuantity = previousQuantity - quantity;
   }
   if (type === 'ajuste') {
-    if (req.body.newQuantity === undefined || req.body.newQuantity === '') return res.status(400).json({ error: 'Informe a quantidade contada no ajuste.' });
-    newQuantity = Math.max(0, Number(req.body.newQuantity));
+    newQuantity = wholeNumber(req.body.newQuantity, 0);
+    if (newQuantity === null) return res.status(400).json({ error: 'Informe a quantidade contada no ajuste (número inteiro, zero ou mais).' });
   }
 
   item.quantity = newQuantity;
@@ -1037,7 +1067,8 @@ app.post('/api/inventory/requests', allowRoles('almoxarifado','admin','medico','
   const db = readDb();
   const item = db.inventoryItems.find(x => x.id === String(req.body.itemId || '') && x.active !== false);
   if (!item) return res.status(404).json({ error: 'Material não encontrado.' });
-  const quantity = Math.max(1, Number(req.body.quantity || 1));
+  const quantity = wholeNumber(req.body.quantity === undefined ? 1 : req.body.quantity, 1);
+  if (quantity === null) return res.status(400).json({ error: 'Informe uma quantidade inteira maior que zero.' });
   const request = {
     id: uid('ireq'), itemId: item.id, quantity,
     sector: String(req.body.sector || ''),
@@ -1061,7 +1092,11 @@ app.patch('/api/inventory/requests/:id/status', allowRoles('almoxarifado','admin
   const nextStatus = String(req.body.status || '');
   if (!['em_analise','aprovada','entregue','recusada'].includes(nextStatus)) return res.status(400).json({ error: 'Status inválido.' });
 
-  if (nextStatus === 'entregue' && request.status !== 'entregue') {
+  if (!REQUEST_TRANSITIONS[request.status]?.includes(nextStatus)) {
+    return res.status(409).json({ error: 'Esta mudança de status não é permitida para a solicitação.' });
+  }
+
+  if (nextStatus === 'entregue') {
     const item = db.inventoryItems.find(x => x.id === request.itemId);
     if (!item) return res.status(404).json({ error: 'Material não encontrado.' });
     if (Number(item.quantity || 0) < Number(request.quantity || 0)) return res.status(400).json({ error: 'Quantidade indisponível em estoque.' });
