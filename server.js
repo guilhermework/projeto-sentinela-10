@@ -72,13 +72,15 @@ function patientFields(body = {}) {
   };
 }
 
-function patientValidationError(db, patient, currentId = null) {
+// `current` é o cadastro antes da alteração: dados antigos inválidos só são cobrados se forem trocados.
+function patientValidationError(db, patient, current = null) {
   if (!patient.name || patient.cpf.length !== 11) return 'Informe nome completo e CPF com 11 dígitos.';
+  if (patient.cpf !== current?.cpf && !isValidCpf(patient.cpf)) return 'CPF inválido. Confira os números digitados.';
   if (patient.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(patient.email)) return 'E-mail inválido.';
-  if (patient.birthDate && !/^\d{4}-\d{2}-\d{2}$/.test(patient.birthDate)) return 'Data de nascimento inválida.';
+  if (patient.birthDate && patient.birthDate !== current?.birthDate && !isBirthDate(patient.birthDate)) return 'Data de nascimento inválida.';
   if (patient.address.cep && patient.address.cep.length !== 8) return 'CEP deve ter 8 dígitos.';
-  if (db.patients.some(p => p.id !== currentId && p.cpf === patient.cpf)) return 'Este CPF já está cadastrado.';
-  if (patient.email && db.patients.some(p => p.id !== currentId && p.email === patient.email)) return 'Este e-mail já está cadastrado.';
+  if (db.patients.some(p => p.id !== current?.id && p.cpf === patient.cpf)) return 'Este CPF já está cadastrado.';
+  if (patient.email && db.patients.some(p => p.id !== current?.id && p.email === patient.email)) return 'Este e-mail já está cadastrado.';
   return null;
 }
 
@@ -131,6 +133,96 @@ function wholeNumber(value, min) {
   const isNumeric = typeof value === 'number' || (typeof value === 'string' && value.trim() !== '');
   const number = isNumeric ? Number(value) : NaN;
   return Number.isSafeInteger(number) && number >= min ? number : null;
+}
+
+const PRIORITIES = ['vermelho', 'amarelo', 'verde', 'azul'];
+const AWAITING_TRIAGE = ['aguardando_triagem', 'em_triagem'];
+const QUEUE_ENTRY_STAGES = ['aguardando_triagem', 'aguardando_medico'];
+const QUEUE_STAGES = ['aguardando_triagem', 'em_triagem', 'aguardando_medico', 'chamado', 'em_consulta', 'finalizado'];
+const APPOINTMENT_STATUSES = ['confirmada', 'aguardando_autorizacao', 'em_consulta', 'concluida', 'cancelada'];
+
+// Data "AAAA-MM-DD" no fuso do hospital.
+function hospitalDate(date = new Date()) {
+  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo' }).format(date);
+}
+
+function isCalendarDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(value);
+}
+
+function isBookingDate(value) {
+  return isCalendarDate(value) && value >= hospitalDate();
+}
+
+function isBirthDate(value) {
+  const today = hospitalDate();
+  return isCalendarDate(value) && value <= today && value >= `${Number(today.slice(0, 4)) - 130}${today.slice(4)}`;
+}
+
+function isValidCpf(cpf) {
+  if (!/^\d{11}$/.test(cpf) || /^(\d)\1{10}$/.test(cpf)) return false;
+  return [9, 10].every(size => {
+    let sum = 0;
+    for (let i = 0; i < size; i++) sum += Number(cpf[i]) * (size + 1 - i);
+    return (sum * 10) % 11 % 10 === Number(cpf[size]);
+  });
+}
+
+function destinationText(value) {
+  return typeof value === 'string' ? value.trim().slice(0, 60) : '';
+}
+
+// Faixas largas de propósito: barram erro de digitação sem impedir o registro de uma emergência.
+const VITAL_RANGES = {
+  heartRate: ['Frequência cardíaca', 0, 350],
+  respiratoryRate: ['Frequência respiratória', 0, 120],
+  temperature: ['Temperatura (°C)', 20, 46],
+  saturation: ['Saturação (%)', 0, 100],
+  weight: ['Peso (kg)', 0.2, 500],
+  height: ['Altura (cm)', 20, 260]
+};
+
+// Aceita vírgula decimal e a unidade digitada junto do número. Campo vazio é permitido.
+function vitalSignsError(vitals) {
+  for (const [key, [label, min, max]] of Object.entries(VITAL_RANGES)) {
+    if (!vitals[key]) continue;
+    const match = /^(\d+(?:[.,]\d+)?)\s*(?:%|°?\s*c|bpm|irpm|kg|cm)?$/i.exec(vitals[key]);
+    const number = match ? Number(match[1].replace(',', '.')) : NaN;
+    if (!(number >= min && number <= max)) return `${label}: informe um número entre ${min} e ${max}.`;
+  }
+  if (vitals.bloodPressure) {
+    const match = /^(\d{1,3})\s*[/x]\s*(\d{1,3})(?:\s*mmhg)?$/i.exec(vitals.bloodPressure);
+    const [systolic, diastolic] = match ? [Number(match[1]), Number(match[2])] : [NaN, NaN];
+    // Sistólica entre 1 e 29 costuma ser a forma abreviada ("12x8"), que seria lida errado.
+    if (!((systolic === 0 || systolic >= 30) && systolic <= 350 && diastolic <= systolic)) {
+      return 'Pressão arterial: use o formato em mmHg, por exemplo 120/80.';
+    }
+  }
+  return null;
+}
+
+function billingError(body = {}) {
+  if (body.attendanceType === 'convenio') return null;
+  const amount = Number(body.amount || 0);
+  return Number.isFinite(amount) && amount >= 0 ? null : 'Informe um valor válido, sem números negativos.';
+}
+
+// Os lotes acompanham o saldo: toda baixa consome primeiro o que vence antes.
+function consumeBatches(db, item, amount) {
+  const batches = db.inventoryBatches
+    .filter(b => b.itemId === item.id && Number(b.quantity || 0) > 0)
+    .sort((a, b) => (a.expiresAt || '9999-12-31').localeCompare(b.expiresAt || '9999-12-31'));
+  // Baixa também o excesso que lotes antigos ainda tenham em relação ao saldo.
+  const lotTotal = batches.reduce((sum, b) => sum + Number(b.quantity), 0);
+  let remaining = Math.max(amount, lotTotal - item.quantity);
+  for (const batch of batches) {
+    if (remaining <= 0) break;
+    const take = Math.min(Number(batch.quantity), remaining);
+    batch.quantity = Number(batch.quantity) - take;
+    remaining -= take;
+  }
 }
 
 function audit(db, req, action, relatedId = null, details = null) {
@@ -402,8 +494,13 @@ app.post('/api/appointments', allowRoles('admin','atendimento'), (req, res) => {
   const time = String(req.body.time || '');
   const patientId = String(req.body.patientId || '');
   if (!doctorId || !date || !time || !patientId) return res.status(400).json({ error: 'Dados incompletos.' });
-  if (!db.doctors.some(d => d.id === doctorId)) return res.status(404).json({ error: 'Médico não encontrado.' });
+  const doctor = db.doctors.find(d => d.id === doctorId);
+  if (!doctor) return res.status(404).json({ error: 'Médico não encontrado.' });
   if (!db.patients.some(p => p.id === patientId)) return res.status(404).json({ error: 'Paciente não encontrado.' });
+  if (doctor.active === false || doctor.type !== 'consulta') return res.status(400).json({ error: 'Selecione um médico ativo que atenda consultas.' });
+  if (!isBookingDate(date)) return res.status(400).json({ error: 'Escolha uma data válida, a partir de hoje.' });
+  if (!slotSet().includes(time)) return res.status(400).json({ error: 'Escolha um horário da agenda.' });
+  if (billingError(req.body)) return res.status(400).json({ error: billingError(req.body) });
   if (db.appointments.some(a => a.doctorId === doctorId && a.date === date && a.time === time && a.status !== 'cancelada')) {
     return res.status(409).json({ error: 'Este horário acabou de ser reservado. Escolha outro horário.' });
   }
@@ -445,7 +542,9 @@ app.patch('/api/appointments/:id/status', allowRoles('medico','admin','atendimen
   if (req.session.user.role === 'medico' && req.session.user.doctorId && item.doctorId !== req.session.user.doctorId) {
     return res.status(403).json({ error: 'Consulta de outro médico.' });
   }
-  item.status = String(req.body.status || item.status);
+  const status = String(req.body.status || '');
+  if (!APPOINTMENT_STATUSES.includes(status)) return res.status(400).json({ error: 'Status inválido.' });
+  item.status = status;
   item.updatedAt = nowIso();
   audit(db, req, 'alterar_status_consulta', item.id, { status: item.status });
   writeDb(db);
@@ -456,16 +555,23 @@ app.post('/api/exam-bookings', allowRoles('medico','admin'), (req, res) => {
   const db = readDb();
   const patientId = String(req.body.patientId || '');
   if (!db.patients.some(p => p.id === patientId)) return res.status(404).json({ error: 'Paciente não encontrado.' });
-  const exam = db.exams.find(e => e.id === req.body.examId);
+  const exam = db.exams.find(e => e.id === req.body.examId && e.active !== false);
   if (!exam) return res.status(404).json({ error: 'Exame não encontrado.' });
+  const doctorId = String(req.body.doctorId || exam.doctorIds[0] || '');
+  if (!exam.doctorIds.includes(doctorId) || !db.doctors.some(d => d.id === doctorId && d.active !== false)) {
+    return res.status(400).json({ error: 'Selecione um profissional que realize este exame.' });
+  }
+  if (!isBookingDate(req.body.date)) return res.status(400).json({ error: 'Escolha uma data válida, a partir de hoje.' });
+  if (!slotSet().includes(req.body.time)) return res.status(400).json({ error: 'Escolha um horário da agenda.' });
+  if (billingError(req.body)) return res.status(400).json({ error: billingError(req.body) });
   const booking = {
     id: uid('exam'),
     patientId,
     examId: exam.id,
-    date: req.body.date || '',
-    time: req.body.time || '',
+    date: req.body.date,
+    time: req.body.time,
     status: 'solicitado',
-    doctorId: req.body.doctorId || exam.doctorIds[0] || null,
+    doctorId,
     billing: normalizeBilling(req.body),
     createdAt: nowIso()
   };
@@ -489,15 +595,17 @@ app.post('/api/surgery-requests', allowRoles('medico','admin'), (req, res) => {
   const db = readDb();
   const patientId = String(req.body.patientId || '');
   if (!db.patients.some(p => p.id === patientId)) return res.status(404).json({ error: 'Paciente não encontrado.' });
-  const doctor = db.doctors.find(d => d.id === req.body.doctorId && d.type === 'cirurgia');
+  const doctor = db.doctors.find(d => d.id === req.body.doctorId && d.type === 'cirurgia' && d.active !== false);
   if (!doctor) return res.status(400).json({ error: 'Selecione um cirurgião válido.' });
+  if (!isBookingDate(req.body.preferredDate)) return res.status(400).json({ error: 'Informe a data preferencial, a partir de hoje.' });
+  if (billingError(req.body)) return res.status(400).json({ error: billingError(req.body) });
   const item = {
     id: uid('surg'),
     patientId,
     doctorId: doctor.id,
     specialty: doctor.specialty,
     reason: String(req.body.reason || ''),
-    preferredDate: req.body.preferredDate || '',
+    preferredDate: req.body.preferredDate,
     billing: normalizeBilling(req.body),
     status: 'aguardando_avaliacao',
     createdAt: nowIso()
@@ -534,10 +642,13 @@ app.post('/api/blood-donations', allowRoles('atendimento','admin'), (req, res) =
   const db = readDb();
   const patientId = String(req.body.patientId || '');
   if (!db.patients.some(p => p.id === patientId)) return res.status(404).json({ error: 'Paciente não encontrado.' });
+  if (!isBookingDate(req.body.date) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(req.body.time)) {
+    return res.status(400).json({ error: 'Informe data (a partir de hoje) e horário da doação.' });
+  }
   const item = {
     id: uid('don'), patientId,
-    date: req.body.date || '',
-    time: req.body.time || '',
+    date: req.body.date,
+    time: req.body.time,
     unit: req.body.unit || 'HMV',
     status: 'agendada',
     createdAt: nowIso()
@@ -700,8 +811,10 @@ app.patch('/api/patients/:id', allowRoles('atendimento','admin'), (req, res) => 
   const db = readDb();
   const patient = db.patients.find(p => p.id === req.params.id);
   if (!patient) return res.status(404).json({ error: 'Paciente não encontrado.' });
-  const fields = patientFields(req.body);
-  const error = patientValidationError(db, fields, patient.id);
+  // Só os campos enviados mudam; os demais são mantidos.
+  const { address, ...stored } = patient;
+  const fields = patientFields({ ...stored, ...address, ...req.body });
+  const error = patientValidationError(db, fields, patient);
   if (error) return res.status(error.includes('já está cadastrado') ? 409 : 400).json({ error });
   Object.assign(patient, fields, { updatedAt: nowIso() });
   audit(db, req, 'atualizar_cadastro_paciente', patient.id);
@@ -713,13 +826,23 @@ app.post('/api/queue', allowRoles('atendimento','triagem','medico','admin'), (re
   const db = readDb();
   const patientId = String(req.body.patientId || '');
   if (!db.patients.some(p => p.id === patientId)) return res.status(404).json({ error: 'Paciente não encontrado.' });
+  const priority = req.body.priority || 'verde';
+  const stage = req.body.stage || 'aguardando_triagem';
+  const destination = destinationText(req.body.destination || 'Triagem');
+  if (!PRIORITIES.includes(priority) || !QUEUE_ENTRY_STAGES.includes(stage) || !destination) {
+    return res.status(400).json({ error: 'Prioridade, etapa ou destino inválido.' });
+  }
+  if (db.queue.some(q => q.patientId === patientId && q.stage !== 'finalizado')) {
+    return res.status(409).json({ error: 'Este paciente já está na fila.' });
+  }
+  if (billingError(req.body)) return res.status(400).json({ error: billingError(req.body) });
   const item = {
     id: uid('queue'),
     code: makeAttendanceCode(db),
     patientId,
-    priority: req.body.priority || 'verde',
-    stage: req.body.stage || 'aguardando_triagem',
-    destination: req.body.destination || 'Triagem',
+    priority,
+    stage,
+    destination,
     billing: normalizeBilling(req.body),
     createdAt: nowIso(),
     updatedAt: nowIso()
@@ -742,9 +865,20 @@ app.patch('/api/queue/:id', allowRoles('medico','triagem','atendimento','admin')
   const db = readDb();
   const item = db.queue.find(q => q.id === req.params.id);
   if (!item) return res.status(404).json({ error: 'Registro da fila não encontrado.' });
-  for (const key of ['priority','stage','destination']) if (req.body[key] !== undefined) item[key] = req.body[key];
-  item.updatedAt = nowIso();
-  audit(db, req, 'atualizar_fila', item.id);
+  if (item.stage === 'finalizado') return res.status(409).json({ error: 'Este atendimento já foi finalizado.' });
+  const validators = {
+    priority: value => PRIORITIES.includes(value) && value,
+    stage: value => QUEUE_STAGES.includes(value) && value,
+    destination: destinationText
+  };
+  const changes = {};
+  for (const [key, validate] of Object.entries(validators)) {
+    if (req.body[key] === undefined) continue;
+    changes[key] = validate(req.body[key]);
+    if (!changes[key]) return res.status(400).json({ error: 'Prioridade, etapa ou destino inválido.' });
+  }
+  Object.assign(item, changes, { updatedAt: nowIso() });
+  audit(db, req, 'atualizar_fila', item.id, changes);
   writeDb(db);
   res.json(item);
 });
@@ -752,25 +886,27 @@ app.patch('/api/queue/:id', allowRoles('medico','triagem','atendimento','admin')
 app.post('/api/triage', allowRoles('triagem','medico','admin'), (req, res) => {
   const db = readDb();
   const patientId = String(req.body.patientId || '');
-  const record = {
-    id: uid('triage'),
-    patientId,
-    bloodPressure: req.body.bloodPressure || '',
-    heartRate: req.body.heartRate || '',
-    respiratoryRate: req.body.respiratoryRate || '',
-    temperature: req.body.temperature || '',
-    saturation: req.body.saturation || '',
-    weight: req.body.weight || '',
-    height: req.body.height || '',
-    allergies: req.body.allergies || '',
-    symptoms: req.body.symptoms || '',
-    complaint: req.body.complaint || '',
-    observations: req.body.observations || '',
-    priority: req.body.priority || 'verde',
-    createdBy: req.session.user.id,
-    createdAt: nowIso()
-  };
+  if (!db.patients.some(p => p.id === patientId)) return res.status(404).json({ error: 'Paciente não encontrado.' });
+  const priority = req.body.priority;
+  if (!PRIORITIES.includes(priority)) return res.status(400).json({ error: 'Escolha a classificação de risco.' });
+  const limits = { bloodPressure: 20, heartRate: 20, respiratoryRate: 20, temperature: 20, saturation: 20, weight: 20, height: 20, allergies: 500, symptoms: 2000, complaint: 2000, observations: 2000 };
+  const fields = Object.fromEntries(Object.entries(limits).map(([key, max]) => [key, String(req.body[key] ?? '').trim().slice(0, max)]));
+  const error = vitalSignsError(fields);
+  if (error) return res.status(400).json({ error });
+  const record = { id: uid('triage'), patientId, ...fields, priority, createdBy: req.session.user.id, createdAt: nowIso() };
   db.triageRecords.push(record);
+
+  const queueItem = db.queue.find(q => q.patientId === patientId && q.stage !== 'finalizado');
+  if (queueItem) {
+    const toTriage = /triagem/i.test(queueItem.destination);
+    // Quem estava a caminho da triagem segue para o médico; quem já está adiante mantém a etapa.
+    if (AWAITING_TRIAGE.includes(queueItem.stage) || (queueItem.stage === 'chamado' && toTriage)) {
+      queueItem.stage = 'aguardando_medico';
+      if (toTriage) queueItem.destination = 'Consultório';
+    }
+    queueItem.priority = priority;
+    queueItem.updatedAt = nowIso();
+  }
   audit(db, req, 'registrar_triagem', record.id);
   writeDb(db);
   res.status(201).json(record);
@@ -791,13 +927,15 @@ app.post('/api/calls', allowRoles('medico','atendimento','admin'), (req, res) =>
     code: queueItem?.code || makeAttendanceCode(db),
     patientId: patient.id,
     patientName: patient.name,
-    destination: req.body.destination || queueItem?.destination || 'Consultório',
+    destination: destinationText(req.body.destination) || queueItem?.destination || 'Consultório',
     calledAt: nowIso()
   };
   db.calls.unshift(call);
   db.calls = db.calls.slice(0, 50);
-  if (queueItem) {
-    queueItem.stage = 'chamado';
+  // Uma chamada durante a consulta (para um exame, por exemplo) não tira o paciente dela.
+  if (queueItem && queueItem.stage !== 'em_consulta') {
+    const goingToTriage = AWAITING_TRIAGE.includes(queueItem.stage) && /triagem/i.test(call.destination);
+    queueItem.stage = goingToTriage ? 'em_triagem' : 'chamado';
     queueItem.destination = call.destination;
     queueItem.updatedAt = nowIso();
   }
@@ -813,15 +951,19 @@ app.get('/api/calls/latest', (req, res) => {
 
 app.post('/api/prescriptions', allowRoles('medico','admin'), (req, res) => {
   const db = readDb();
-  const items = Array.isArray(req.body.items) ? req.body.items : [];
-  const alerts = [];
-  for (const item of items) {
-    if (!item.medication || !item.dose) alerts.push('Há medicamento sem nome ou dose preenchida.');
-    if (String(item.dose || '').length > 20) alerts.push(`Revise a dose informada para ${item.medication || 'medicamento'}.`);
+  const patientId = String(req.body.patientId || '');
+  if (!db.patients.some(p => p.id === patientId)) return res.status(404).json({ error: 'Paciente não encontrado.' });
+  const received = Array.isArray(req.body.items) ? req.body.items : [];
+  const items = received.map(item => Object.fromEntries(
+    ['medication', 'dose', 'route', 'frequency', 'duration'].map(key => [key, String(item?.[key] ?? '').trim().slice(0, 200)])
+  ));
+  if (!items.length || items.length > 30 || items.some(item => !item.medication || !item.dose)) {
+    return res.status(400).json({ error: 'Informe o nome e a dose de cada medicamento.' });
   }
+  const alerts = items.filter(item => item.dose.length > 20).map(item => `Revise a dose informada para ${item.medication}.`);
   const prescription = {
     id: uid('rx'),
-    patientId: req.body.patientId,
+    patientId,
     items,
     notes: req.body.notes || '',
     alerts: [...new Set(alerts)],
@@ -846,7 +988,7 @@ app.get('/api/results', allowRoles(...CLINICAL_ROLES), (req, res) => {
 
 app.get('/api/admin/stats', allowRoles('admin','medico','atendimento','triagem','almoxarifado'), (req, res) => {
   const db = readDb();
-  const today = new Date().toISOString().slice(0,10);
+  const today = hospitalDate();
   res.json({
     patients: db.patients.length,
     appointmentsToday: db.appointments.filter(a => a.date === today && a.status !== 'cancelada').length,
@@ -1013,16 +1155,9 @@ app.post('/api/inventory/movements', allowRoles('almoxarifado','admin'), (req, r
     });
   }
 
-  if (type === 'saida' && quantity > 0) {
-    const batches = db.inventoryBatches.filter(b => b.itemId === item.id && Number(b.quantity || 0) > 0)
-      .sort((a,b) => (a.expiresAt || '9999-12-31').localeCompare(b.expiresAt || '9999-12-31'));
-    let remaining = quantity;
-    for (const b of batches) {
-      if (remaining <= 0) break;
-      const take = Math.min(Number(b.quantity || 0), remaining);
-      b.quantity = Number(b.quantity || 0) - take;
-      remaining -= take;
-    }
+  if (newQuantity < previousQuantity) consumeBatches(db, item, previousQuantity - newQuantity);
+  if (type === 'ajuste' && newQuantity > previousQuantity) {
+    db.inventoryBatches.push({ id: uid('batch'), itemId: item.id, lot: 'AJUSTE', quantity: newQuantity - previousQuantity, expiresAt: '', createdAt: nowIso() });
   }
 
   const movement = {
@@ -1103,6 +1238,7 @@ app.patch('/api/inventory/requests/:id/status', allowRoles('almoxarifado','admin
     const previousQuantity = Number(item.quantity || 0);
     item.quantity = previousQuantity - Number(request.quantity || 0);
     item.updatedAt = nowIso();
+    consumeBatches(db, item, Number(request.quantity || 0));
     db.inventoryMovements.push({
       id: uid('mov'), itemId: item.id, type: 'saida', quantity: Number(request.quantity || 0),
       previousQuantity, newQuantity: item.quantity, sector: request.sector,
@@ -1120,17 +1256,17 @@ app.patch('/api/inventory/requests/:id/status', allowRoles('almoxarifado','admin
 
 app.get('/api/inventory/stats', allowRoles('almoxarifado','admin'), (req, res) => {
   const db = readDb();
-  const today = new Date().toISOString().slice(0,10);
+  const today = hospitalDate();
   const items = db.inventoryItems.filter(x => x.active !== false);
-  const expiringLimit = new Date(Date.now() + 30 * 86400000).toISOString().slice(0,10);
+  const expiringLimit = hospitalDate(new Date(Date.now() + 30 * 86400000));
   const expiringIds = new Set(db.inventoryBatches.filter(b => b.expiresAt && b.expiresAt >= today && b.expiresAt <= expiringLimit && Number(b.quantity || 0) > 0).map(b => b.itemId));
   res.json({
     totalItems: items.length,
     lowStock: items.filter(x => Number(x.quantity || 0) > 0 && Number(x.quantity || 0) <= Number(x.minStock || 0)).length,
     outOfStock: items.filter(x => Number(x.quantity || 0) <= 0).length,
     expiringSoon: expiringIds.size,
-    entriesToday: db.inventoryMovements.filter(x => x.type === 'entrada' && String(x.createdAt).slice(0,10) === today).length,
-    exitsToday: db.inventoryMovements.filter(x => x.type === 'saida' && String(x.createdAt).slice(0,10) === today).length,
+    entriesToday: db.inventoryMovements.filter(x => x.type === 'entrada' && hospitalDate(new Date(x.createdAt)) === today).length,
+    exitsToday: db.inventoryMovements.filter(x => x.type === 'saida' && hospitalDate(new Date(x.createdAt)) === today).length,
     pendingRequests: db.inventoryRequests.filter(x => ['pendente','em_analise','aprovada'].includes(x.status)).length
   });
 });
