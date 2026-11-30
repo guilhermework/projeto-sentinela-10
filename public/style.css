@@ -324,6 +324,10 @@ tr:last-child td { border-bottom: 0; }
 .chart-entry dt { color: var(--muted); }
 .chart-entry dd { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 
+.demo-banner { position: fixed; left: 0; right: 0; bottom: 0; z-index: 50; padding: 8px 14px; background: #ffe08a; color: #3d2d00; font-size: .82rem; font-weight: 800; text-align: center; }
+.demo-banner:not(.hidden) ~ .auth-screen, .demo-banner:not(.hidden) ~ .app-screen .main-content { padding-bottom: 64px; }
+.demo-banner:not(.hidden) ~ .app-screen .sidebar { bottom: 52px; }
+
 .subpanel { border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); overflow: hidden; }
 .subpanel .panel-head { background: transparent; }
 .subpanel > .form-grid, .subpanel > .page-stack { padding: 14px 16px; }

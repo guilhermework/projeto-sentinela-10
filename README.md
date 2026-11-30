@@ -78,6 +78,26 @@ A TV de chamada fica em:
 http://localhost:3000/tv
 ```
 
+## Publicar uma demonstração na Vercel
+
+A versão na Vercel é **temporária**: os dados ficam em uma pasta descartável, podem sumir a qualquer momento e variar entre um acesso e outro. Use somente dados fictícios.
+
+1. Em [vercel.com/new](https://vercel.com/new), importe este repositório.
+2. Em **Environment Variables**, crie:
+   - `SESSION_SECRET`: texto aleatório com 32 caracteres ou mais. Para gerar: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`
+   - `DEMO_PASSWORD`: senha das contas de demonstração, com 10 caracteres ou mais.
+3. Clique em **Deploy**. Sem as duas variáveis, o sistema não inicia.
+
+Quem souber a senha entra com os usuários da tabela abaixo.
+
+### Segurança de acesso
+
+- A senha `123456` vale somente no computador local. Com `NODE_ENV=production`, na Vercel ou com `HOST` diferente de `127.0.0.1`, as duas variáveis acima são obrigatórias.
+- Rodando localmente, o servidor atende apenas o próprio computador.
+- Após 10 senhas erradas na mesma conta (ou 50 no mesmo endereço), o login é bloqueado por 15 minutos. O limite é contado por instância do servidor.
+- A TV (`/tv`) exige que um profissional assistencial esteja logado no mesmo navegador e mostra o nome abreviado.
+- Na Vercel, sair apaga o cookie do navegador, mas uma cópia dele continuaria válida até expirar (8 horas).
+
 ## Logins profissionais de demonstração
 
 | Perfil | Usuário | Senha |
@@ -171,7 +191,7 @@ sentinela-hmv-atualizado/
 - `public/tv.html`: TV de chamada.
 - `data/db.json`: banco JSON local do protótipo.
 
-## Produção
+## Antes de usar de verdade
 
 Antes de publicar de verdade, substitua o banco JSON por um banco robusto como PostgreSQL, configure um armazenamento de sessão persistente, HTTPS, backups, políticas LGPD, auditoria avançada, validação clínica, controle de permissões granular e gerenciamento de segredos.
 

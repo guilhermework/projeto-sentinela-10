@@ -1326,10 +1326,16 @@ function cpfMask(v){let x=v.replace(/\D/g,'').slice(0,11);x=x.replace(/(\d{3})(\
 function cepMask(v){let x=v.replace(/\D/g,'').slice(0,8);return x.replace(/(\d{5})(\d)/,'$1-$2');}
 function phoneMask(v){let x=v.replace(/\D/g,'').slice(0,11); if(x.length<=10)return x.replace(/(\d{2})(\d)/,'($1) $2').replace(/(\d{4})(\d)/,'$1-$2'); return x.replace(/(\d{2})(\d)/,'($1) $2').replace(/(\d{5})(\d)/,'$1-$2');}
 
+async function showDemoBanner() {
+  const config = await api('/api/config').catch(() => null);
+  $('#demo-banner').classList.toggle('hidden', !config?.temporaryData);
+}
+
 async function boot() {
   setTheme(localStorage.getItem('sentinela-theme') || 'light');
   applyIcons();
   bindStaticEvents();
+  showDemoBanner();
   const notice = sessionStorage.getItem('sentinela-notice');
   if (notice) {
     sessionStorage.removeItem('sentinela-notice');

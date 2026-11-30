@@ -48,7 +48,7 @@ async function startServer(t) {
   const dbFile = path.join(dataDir, 'db.json');
   const readDb = async () => JSON.parse(await readFile(dbFile, 'utf8'));
   const writeDb = db => writeFile(dbFile, JSON.stringify(db, null, 2));
-  return { request, login, readDb, writeDb };
+  return { base, request, login, readDb, writeDb };
 }
 
 // CPF fictício com dígitos verificadores corretos.
