@@ -4,27 +4,95 @@ const bcrypt = require('bcryptjs');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const os = require('os');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const DATA_DIR = process.env.SENTINELA_DATA_DIR ? path.resolve(process.env.SENTINELA_DATA_DIR) : path.join(__dirname, 'data');
+const isVercel = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
+const isHttpsDeploy = isVercel || process.env.NODE_ENV === 'production';
+const HOST = process.env.HOST || (isHttpsDeploy ? '0.0.0.0' : '127.0.0.1');
+// Se outras pessoas podem alcançar o sistema, ele exige segredos próprios e não aceita a senha padrão.
+const isExposed = isHttpsDeploy || !['127.0.0.1', 'localhost', '::1'].includes(HOST);
+const DEFAULT_PASSWORD = '123456';
+const DEMO_PASSWORD = isExposed ? String(process.env.DEMO_PASSWORD || '') : DEFAULT_PASSWORD;
+const SESSION_SECRET = process.env.SESSION_SECRET || (isExposed ? '' : 'chave-apenas-para-uso-local');
+
+if (isExposed) {
+  const missing = [];
+  if (SESSION_SECRET.length < 32) missing.push('SESSION_SECRET (mínimo de 32 caracteres)');
+  if (DEMO_PASSWORD.length < 10) missing.push('DEMO_PASSWORD (mínimo de 10 caracteres)');
+  if (missing.length) throw new Error(`Defina antes de abrir o sistema para outras pessoas: ${missing.join(' e ')}.`);
+}
+
+// Na Vercel só a pasta temporária aceita gravação, e o conteúdo dela é descartado de tempos em tempos.
+const DATA_DIR = process.env.SENTINELA_DATA_DIR ? path.resolve(process.env.SENTINELA_DATA_DIR)
+  : isVercel ? path.join(os.tmpdir(), 'sentinela-data') : path.join(__dirname, 'data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 
+app.disable('x-powered-by');
+// O proxy HTTPS informa o protocolo e o endereço de quem acessa.
+if (isHttpsDeploy) app.set('trust proxy', 1);
+
+app.use((req, res, next) => {
+  res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'same-origin' });
+  if (req.path.startsWith('/api')) res.set('Cache-Control', 'no-store');
+  next();
+});
 app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ extended: true }));
-app.use(session({
-  secret: process.env.SESSION_SECRET || 'troque-esta-chave-em-producao',
-  resave: false,
-  saveUninitialized: false,
-  cookie: {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
-    maxAge: 1000 * 60 * 60 * 8
-  }
-}));
+app.use((req, _res, next) => {
+  req.body = req.body ?? {};
+  next();
+});
+
+const cookieOptions = { httpOnly: true, sameSite: 'lax', secure: isHttpsDeploy, maxAge: 1000 * 60 * 60 * 8 };
+if (isVercel) {
+  // Cada instância tem memória própria, então a sessão viaja em um cookie assinado.
+  app.use(require('cookie-session')({ name: 'sentinela', secret: SESSION_SECRET, ...cookieOptions }));
+} else {
+  app.use(session({ secret: SESSION_SECRET, resave: false, saveUninitialized: false, cookie: cookieOptions }));
+}
 
 app.use(express.static(path.join(__dirname, 'public')));
+
+// Cada login recebe uma sessão nova, o que impede a fixação de sessão.
+function startSession(req, user) {
+  if (isVercel) {
+    req.session = { user };
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => req.session.regenerate(error => {
+    if (error) return reject(error);
+    req.session.user = user;
+    resolve();
+  }));
+}
+
+function endSession(req) {
+  if (isVercel) {
+    req.session = null;
+    return Promise.resolve();
+  }
+  return new Promise(resolve => req.session.destroy(() => resolve()));
+}
+
+// Limite de tentativas de login, contado por instância.
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_LIMIT_PER_ACCOUNT = 10;
+const LOGIN_LIMIT_PER_ADDRESS = 50;
+const loginAttempts = new Map();
+
+function countLoginAttempt(key, limit) {
+  const now = Date.now();
+  if (loginAttempts.size > 5000) {
+    for (const [other, entry] of loginAttempts) if (entry.resetAt <= now) loginAttempts.delete(other);
+  }
+  let entry = loginAttempts.get(key);
+  if (!entry || entry.resetAt <= now) entry = { count: 0, resetAt: now + LOGIN_WINDOW_MS };
+  entry.count += 1;
+  loginAttempts.set(key, entry);
+  return entry.count > limit;
+}
 
 function nowIso() {
   return new Date().toISOString();
@@ -225,6 +293,12 @@ function consumeBatches(db, item, amount) {
   }
 }
 
+// A TV fica em sala de espera: só o necessário para a pessoa se reconhecer.
+function shortName(name) {
+  const parts = String(name || '').trim().split(/\s+/);
+  return parts.length > 1 ? `${parts[0]} ${parts.at(-1)[0]}.` : parts[0];
+}
+
 function audit(db, req, action, relatedId = null, details = null) {
   db.auditLogs.push({
     id: uid('log'),
@@ -316,11 +390,16 @@ function initializeDb() {
     { username: 'ADMIN', role: 'admin', displayName: 'Administrador HMV' }
   ];
   for (const u of demoUsers) {
-    if (!db.professionals.some(p => p.username === u.username)) {
+    const existing = db.professionals.find(p => p.username === u.username);
+    if (existing && isExposed && bcrypt.compareSync(DEFAULT_PASSWORD, existing.passwordHash)) {
+      existing.passwordHash = bcrypt.hashSync(DEMO_PASSWORD, 10);
+    }
+    if (!existing) {
       db.professionals.push({
-        id: uid('prof'),
+        // Identificador fixo para a sessão valer em qualquer instância da demonstração.
+        id: `prof-demo-${u.username.toLowerCase()}`,
         username: u.username,
-        passwordHash: bcrypt.hashSync('123456', 10),
+        passwordHash: bcrypt.hashSync(DEMO_PASSWORD, 10),
         role: u.role,
         displayName: u.displayName,
         active: true,
@@ -330,30 +409,32 @@ function initializeDb() {
   }
 
   const doctors = [
-    ['doc-carlos','Dr. Carlos Eduardo Menezes','Clínico Geral','CRM/SP 142536','Não aplicável','consulta'],
-    ['doc-mariana','Dra. Mariana Souza Ramos','Pediatria','CRM/RJ 653298','45213','consulta'],
-    ['doc-roberto','Dr. Roberto Alves Telles','Geriatria','CRM/DF 884321','19543','consulta'],
-    ['doc-ricardo','Dr. Ricardo Augusto Vieira','Cardiologia','CRM/RS 341256','27419','consulta'],
-    ['doc-juliana','Dra. Juliana Mendes Castro','Neurologia','CRM/PR 908123','51024','consulta'],
-    ['doc-fernando','Dr. Fernando Alencar Silva','Psiquiatria','CRM/BA 563412','18963','consulta'],
-    ['doc-amanda','Dra. Amanda Borges Lima','Dermatologia','CRM/ES 447812','32115','consulta'],
-    ['doc-bruno','Dr. Bruno Fagundes Costa','Endocrinologia e Metabologia','CRM/SC 335412','22698','consulta'],
-    ['doc-vanessa','Dra. Vanessa Rocha Pires','Gastroenterologia','CRM/PE 714523','14782','consulta'],
-    ['doc-tiago','Dr. Tiago Antunes Neves','Pneumologia','CRM/GO 993412','40593','consulta'],
-    ['doc-andre','Dr. André Luiz Carvalho','Cirurgia Geral','CRM/SC 239845','33412','cirurgia'],
-    ['doc-paula','Dra. Paula Albuquerque Melo','Cirurgia do Aparelho Digestivo','CRM/SP 156432','41258','cirurgia'],
-    ['doc-marcos','Dr. Marcos Vinícius Toledo','Neurocirurgia','CRM/RJ 224466','55190','cirurgia'],
-    ['doc-sofia','Dra. Sofia Martins Guerra','Cirurgia Cardiovascular','CRM/MG 887711','30214','cirurgia'],
-    ['doc-rodrigo','Dr. Rodrigo Sanches Peres','Cirurgia Oncológica','CRM/PR 113355','47823','cirurgia'],
-    ['doc-beatriz','Dra. Beatriz Pinheiro Dias','Ortopedia e Traumatologia','CRM/GO 892345','42109','cirurgia'],
-    ['doc-marcelo','Dr. Marcelo Fontes Xavier','Urologia','CRM/RS 664422','19854','cirurgia'],
-    ['doc-helena','Dra. Helena Silveira Campos','Cirurgia Plástica','CRM/BA 775533','26411','cirurgia'],
-    ['doc-renato','Dr. Renato Custódio Lima','Cirurgia Pediátrica','CRM/PE 991144','38552','cirurgia'],
-    ['doc-leticia','Dra. Letícia Malta Freire','Cirurgia de Cabeça e Pescoço','CRM/CE 554411','50921','cirurgia'],
-    ['doc-camila','Dra. Camila Fontes Rocha','Ginecologia e Obstetrícia','CRM/DEMO 000001','DEMO','consulta']
+    ['doc-carlos','Dr. Carlos Eduardo Menezes','Clínico Geral','CRM/DEMO 000001','DEMO','consulta'],
+    ['doc-mariana','Dra. Mariana Souza Ramos','Pediatria','CRM/DEMO 000002','DEMO','consulta'],
+    ['doc-roberto','Dr. Roberto Alves Telles','Geriatria','CRM/DEMO 000003','DEMO','consulta'],
+    ['doc-ricardo','Dr. Ricardo Augusto Vieira','Cardiologia','CRM/DEMO 000004','DEMO','consulta'],
+    ['doc-juliana','Dra. Juliana Mendes Castro','Neurologia','CRM/DEMO 000005','DEMO','consulta'],
+    ['doc-fernando','Dr. Fernando Alencar Silva','Psiquiatria','CRM/DEMO 000006','DEMO','consulta'],
+    ['doc-amanda','Dra. Amanda Borges Lima','Dermatologia','CRM/DEMO 000007','DEMO','consulta'],
+    ['doc-bruno','Dr. Bruno Fagundes Costa','Endocrinologia e Metabologia','CRM/DEMO 000008','DEMO','consulta'],
+    ['doc-vanessa','Dra. Vanessa Rocha Pires','Gastroenterologia','CRM/DEMO 000009','DEMO','consulta'],
+    ['doc-tiago','Dr. Tiago Antunes Neves','Pneumologia','CRM/DEMO 000010','DEMO','consulta'],
+    ['doc-andre','Dr. André Luiz Carvalho','Cirurgia Geral','CRM/DEMO 000011','DEMO','cirurgia'],
+    ['doc-paula','Dra. Paula Albuquerque Melo','Cirurgia do Aparelho Digestivo','CRM/DEMO 000012','DEMO','cirurgia'],
+    ['doc-marcos','Dr. Marcos Vinícius Toledo','Neurocirurgia','CRM/DEMO 000013','DEMO','cirurgia'],
+    ['doc-sofia','Dra. Sofia Martins Guerra','Cirurgia Cardiovascular','CRM/DEMO 000014','DEMO','cirurgia'],
+    ['doc-rodrigo','Dr. Rodrigo Sanches Peres','Cirurgia Oncológica','CRM/DEMO 000015','DEMO','cirurgia'],
+    ['doc-beatriz','Dra. Beatriz Pinheiro Dias','Ortopedia e Traumatologia','CRM/DEMO 000016','DEMO','cirurgia'],
+    ['doc-marcelo','Dr. Marcelo Fontes Xavier','Urologia','CRM/DEMO 000017','DEMO','cirurgia'],
+    ['doc-helena','Dra. Helena Silveira Campos','Cirurgia Plástica','CRM/DEMO 000018','DEMO','cirurgia'],
+    ['doc-renato','Dr. Renato Custódio Lima','Cirurgia Pediátrica','CRM/DEMO 000019','DEMO','cirurgia'],
+    ['doc-leticia','Dra. Letícia Malta Freire','Cirurgia de Cabeça e Pescoço','CRM/DEMO 000020','DEMO','cirurgia'],
+    ['doc-camila','Dra. Camila Fontes Rocha','Ginecologia e Obstetrícia','CRM/DEMO 000021','DEMO','consulta']
   ];
   for (const [id,name,specialty,crm,rqe,type] of doctors) {
-    if (!db.doctors.some(d => d.id === id)) db.doctors.push({ id,name,specialty,crm,rqe,type,active:true });
+    const existing = db.doctors.find(d => d.id === id);
+    if (existing) Object.assign(existing, { crm, rqe });
+    else db.doctors.push({ id,name,specialty,crm,rqe,type,active:true });
   }
 
   const exams = [
@@ -411,21 +492,31 @@ initializeDb();
 app.post('/api/auth/professional-login', async (req, res) => {
   const username = String(req.body.username || '').trim().toUpperCase();
   const password = String(req.body.password || '');
+  const accountKey = `${req.ip}|${username.slice(0, 64)}`;
+  const blocked = [countLoginAttempt(req.ip, LOGIN_LIMIT_PER_ADDRESS), countLoginAttempt(accountKey, LOGIN_LIMIT_PER_ACCOUNT)].some(Boolean);
+  if (blocked) {
+    return res.status(429).set('Retry-After', String(LOGIN_WINDOW_MS / 1000)).json({ error: 'Muitas tentativas. Aguarde 15 minutos e tente novamente.' });
+  }
   const candidate = readDb().professionals.find(p => p.username === username && p.active !== false);
   const passwordOk = candidate && await bcrypt.compare(password, candidate.passwordHash);
-  // O banco só é lido para gravação depois do await; uma cópia anterior apagaria gravações feitas nesse intervalo.
+  if (!passwordOk) return res.status(401).json({ error: 'Usuário ou senha inválidos.' });
+  // Logins corretos não consomem o limite.
+  loginAttempts.delete(accountKey);
+  const address = loginAttempts.get(req.ip);
+  if (address) address.count -= 1;
+  await startSession(req, { id: candidate.id, role: candidate.role, type: 'professional' });
+  // O banco só é lido para gravação depois dos awaits; uma cópia anterior apagaria gravações feitas nesse intervalo.
   const db = readDb();
-  const prof = passwordOk && db.professionals.find(p => p.id === candidate.id && p.active !== false);
+  const prof = db.professionals.find(p => p.id === candidate.id && p.active !== false);
   if (!prof) return res.status(401).json({ error: 'Usuário ou senha inválidos.' });
-  req.session.user = { id: prof.id, role: prof.role, type: 'professional' };
   audit(db, req, 'login_profissional', prof.id);
   writeDb(db);
   res.json({ user: publicProfessional(prof) });
 });
 
 // Atalho exclusivo do protótipo local. Nunca habilitar em uma implantação pública.
-app.post('/api/auth/demo-admin-shortcut', (req, res) => {
-  if (process.env.DEMO_ADMIN_SHORTCUT !== '1' || process.env.NODE_ENV === 'production') {
+app.post('/api/auth/demo-admin-shortcut', async (req, res) => {
+  if (process.env.DEMO_ADMIN_SHORTCUT !== '1' || isExposed) {
     return res.status(404).json({ error: 'Atalho de demonstração indisponível.' });
   }
   const loopback = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
@@ -438,21 +529,26 @@ app.post('/api/auth/demo-admin-shortcut', (req, res) => {
     return res.status(403).json({ error: 'Atalho permitido apenas no navegador local.' });
   }
 
+  const isDemoAdmin = p => p.username === 'ADMIN' && p.role === 'admin' && p.active !== false;
+  const found = readDb().professionals.find(isDemoAdmin);
+  if (!found) return res.status(404).json({ error: 'Administrador de demonstração indisponível.' });
+  await startSession(req, { id: found.id, role: 'admin', type: 'professional' });
   const db = readDb();
-  const admin = db.professionals.find(p => p.username === 'ADMIN' && p.role === 'admin' && p.active !== false);
-  if (!admin) return res.status(404).json({ error: 'Administrador de demonstração indisponível.' });
-  req.session.user = { id: admin.id, role: 'admin', type: 'professional' };
+  const admin = db.professionals.find(isDemoAdmin) || found;
   audit(db, req, 'login_demo_admin_atalho', admin.id);
   writeDb(db);
   res.json({ user: publicProfessional(admin), demo: true });
 });
 
-app.post('/api/auth/logout', requireAuth, (req, res) => {
+app.post('/api/auth/logout', requireAuth, async (req, res) => {
   const db = readDb();
   audit(db, req, 'logout', req.session.user.id);
   writeDb(db);
-  req.session.destroy(() => res.json({ ok: true }));
+  await endSession(req);
+  res.json({ ok: true });
 });
+
+app.get('/api/config', (_req, res) => res.json({ temporaryData: isVercel }));
 
 app.get('/api/me', requireAuth, (req, res) => {
   const db = readDb();
@@ -944,9 +1040,9 @@ app.post('/api/calls', allowRoles('medico','atendimento','admin'), (req, res) =>
   res.status(201).json(call);
 });
 
-app.get('/api/calls/latest', (req, res) => {
+app.get('/api/calls/latest', allowRoles(...CARE_ROLES), (req, res) => {
   const db = readDb();
-  res.json(db.calls.slice(0, 8));
+  res.json(db.calls.slice(0, 8).map(({ id, code, patientName, destination, calledAt }) => ({ id, code, patientName: shortName(patientName), destination, calledAt })));
 });
 
 app.post('/api/prescriptions', allowRoles('medico','admin'), (req, res) => {
@@ -1280,7 +1376,18 @@ app.get('/tv', (req, res) => res.sendFile(path.join(__dirname, 'public', 'tv.htm
 app.use('/api', (req, res) => res.status(404).json({ error: 'Rota da API não encontrada.' }));
 app.use((req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 
-app.listen(PORT, () => {
+// Erros inesperados não mostram caminhos nem detalhes internos para quem acessa.
+app.use((error, _req, res, next) => {
+  if (res.headersSent) return next(error);
+  const status = error.status >= 400 && error.status < 500 ? error.status : 500;
+  if (status === 500) console.error(error);
+  res.status(status).json({ error: status === 500 ? 'Erro interno. Tente novamente.' : 'Requisição inválida.' });
+});
+
+module.exports = app;
+
+// Na Vercel quem recebe as requisições é a própria plataforma.
+if (!isVercel) app.listen(PORT, HOST, () => {
   console.log(`SENTINELA HMV disponível em http://localhost:${PORT}`);
-  console.log('Logins demo: MEDICO / 123456 | ATENDIMENTO / 123456 | TRIAGEM / 123456 | ALMOXARIFADO / 123456 | ADMIN / 123456');
+  if (!isExposed) console.log('Logins demo: MEDICO / 123456 | ATENDIMENTO / 123456 | TRIAGEM / 123456 | ALMOXARIFADO / 123456 | ADMIN / 123456');
 });
