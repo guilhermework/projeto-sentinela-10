@@ -26,7 +26,8 @@ Protótipo funcional e editável do sistema hospitalar **SENTINELA**, criado par
 - **Almoxarifado integrado** com estoque, entrada, saída, solicitações de setores, fornecedores, lotes, validade e histórico de movimentações.
 - Profissionais de Médico, Triagem e Atendimento podem enviar **solicitações de materiais** ao Almoxarifado.
 - Controle de atendimento **Convênio ou Particular** em consultas e na fila de atendimento, com dados de autorização/pagamento.
-- Persistência dos dados em `data/db.json`.
+- Persistência dos dados em `data/db.json`, criado automaticamente na primeira execução e mantido fora do Git.
+  - Se você já tinha o projeto, atualize sem perder os dados: feche o servidor, copie `data/db.json` para outro lugar, rode `git restore data/db.json` e depois `git pull`, e devolva a cópia para `data/db.json` (crie a pasta `data` se ela não existir).
 - Senhas armazenadas com hash usando `bcryptjs`.
 - Sessões no servidor.
 - Controle básico de acesso por perfil.
@@ -125,7 +126,7 @@ O atendimento também passou a registrar **Convênio** ou **Particular**. Para c
 ```text
 sentinela-hmv-atualizado/
 ├─ data/
-│  └─ db.json
+│  └─ db.json          (criado na primeira execução; não vai para o Git)
 ├─ public/
 │  ├─ assets/
 │  │  └─ hmv-logo.png
