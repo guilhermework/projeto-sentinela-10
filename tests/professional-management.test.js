@@ -5,6 +5,7 @@ const { mkdtemp, readFile, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const net = require('node:net');
 const path = require('node:path');
+const { day } = require('./helpers');
 
 async function freePort() {
   const server = net.createServer();
@@ -100,16 +101,16 @@ test('Admin gerencia profissionais integrados e revoga acessos', async t => {
   assert.equal(attendant.data.doctorId, undefined);
   const attendantLogin = await login('RECEP.TESTE', 'senhaDeTeste456');
   assert.equal(attendantLogin.status, 200);
-  const patient = await request('/api/patients', { method:'POST', cookie:attendantLogin.cookie, body:{ name:'Teste da Recepção', cpf:'12345678910' } });
+  const patient = await request('/api/patients', { method:'POST', cookie:attendantLogin.cookie, body:{ name:'Teste da Recepção', cpf:'12345678909' } });
   assert.equal(patient.status, 201);
   const otherDoctorId = doctors.data.find(d => d.id !== created.data.doctorId && d.type === 'consulta').id;
   const ownAppointment = await request('/api/appointments', {
     method:'POST', cookie:admin,
-    body:{ patientId:patient.data.id, doctorId:created.data.doctorId, date:'2026-12-15', time:'08:00' }
+    body:{ patientId:patient.data.id, doctorId:created.data.doctorId, date:day(15), time:'08:00' }
   });
   const otherAppointment = await request('/api/appointments', {
     method:'POST', cookie:admin,
-    body:{ patientId:patient.data.id, doctorId:otherDoctorId, date:'2026-12-15', time:'08:30' }
+    body:{ patientId:patient.data.id, doctorId:otherDoctorId, date:day(15), time:'08:30' }
   });
   assert.equal(ownAppointment.status, 201);
   assert.equal(otherAppointment.status, 201);

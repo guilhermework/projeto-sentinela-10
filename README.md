@@ -90,6 +90,16 @@ http://localhost:3000/tv
 
 Essas contas servem apenas para desenvolvimento.
 
+## Atualização — Fila, triagem, prontuário e agendamentos
+
+- **Fila:** ordenada por risco (vermelho, amarelo, verde, azul) e depois por chegada. O paciente não entra duas vezes enquanto houver um atendimento aberto.
+- **Fluxo:** o Atendimento inclui o paciente, a Triagem classifica (a fila é atualizada na hora) e o Médico chama, inicia e finaliza em **Fila de pacientes**.
+- **Triagem:** a classificação de risco é obrigatória. Sinais vitais são opcionais, mas valores fora de faixas plausíveis são recusados. Pressão arterial em mmHg (ex.: `120/80`) e altura em cm.
+- **Alergias:** as registradas na triagem aparecem no registro de consulta, na prescrição e no prontuário.
+- **Agendamentos:** consultas e doação de sangue por Atendimento e Admin; exames e avaliações cirúrgicas por Médico e Admin. Datas a partir de hoje (horário de Brasília).
+- **Prontuário:** botão **Prontuário** na lista de pacientes (Médico e Admin).
+- **CPF:** os dígitos verificadores são conferidos. Para testes, use um CPF fictício válido, como `123.456.789-09`.
+
 ## Atualização — Gestão de profissionais pelo Admin
 
 1. Entre com a conta `ADMIN` e abra **Profissionais** no menu.
@@ -141,9 +151,14 @@ sentinela-hmv-atualizado/
 ├─ demo.js
 ├─ README.md
 ├─ tests/
+│  ├─ clinical-rules.test.js
 │  ├─ demo-admin-shortcut.test.js
+│  ├─ integrity-and-access.test.js
 │  ├─ patient-access.test.js
-│  └─ professional-management.test.js
+│  ├─ professional-management.test.js
+│  ├─ screens-flow.test.js
+│  ├─ screens-safety.test.js
+│  └─ helpers.js e load-app.js (apoio aos testes)
 └─ server.js
 ```
 
