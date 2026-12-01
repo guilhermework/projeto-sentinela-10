@@ -14,10 +14,15 @@ const HOST = process.env.HOST || (isHttpsDeploy ? '0.0.0.0' : '127.0.0.1');
 // Se outras pessoas podem alcançar o sistema, ele exige segredos próprios e não aceita a senha padrão.
 const isExposed = isHttpsDeploy || !['127.0.0.1', 'localhost', '::1'].includes(HOST);
 const DEFAULT_PASSWORD = '123456';
-const DEMO_PASSWORD = isExposed ? String(process.env.DEMO_PASSWORD || '') : DEFAULT_PASSWORD;
-const SESSION_SECRET = process.env.SESSION_SECRET || (isExposed ? '' : 'chave-apenas-para-uso-local');
+// Demonstração aberta: na Vercel, sem nenhuma das duas variáveis, qualquer pessoa entra com a senha padrão.
+// Só serve para dados fictícios. Definir as duas variáveis volta a proteger o acesso.
+const isOpenDemo = isVercel && !process.env.DEMO_PASSWORD && !process.env.SESSION_SECRET;
+const usesDefaults = !isExposed || isOpenDemo;
+const DEMO_PASSWORD = usesDefaults ? DEFAULT_PASSWORD : String(process.env.DEMO_PASSWORD || '');
+// Com a senha pública, a chave fixa não abre nada que já não esteja aberto.
+const SESSION_SECRET = process.env.SESSION_SECRET || (usesDefaults ? 'chave-publica-sem-valor-de-segredo' : '');
 
-if (isExposed) {
+if (!usesDefaults) {
   const missing = [];
   if (SESSION_SECRET.length < 32) missing.push('SESSION_SECRET (mínimo de 32 caracteres)');
   if (DEMO_PASSWORD.length < 10) missing.push('DEMO_PASSWORD (mínimo de 10 caracteres)');
@@ -391,7 +396,7 @@ function initializeDb() {
   ];
   for (const u of demoUsers) {
     const existing = db.professionals.find(p => p.username === u.username);
-    if (existing && isExposed && bcrypt.compareSync(DEFAULT_PASSWORD, existing.passwordHash)) {
+    if (existing && !usesDefaults && bcrypt.compareSync(DEFAULT_PASSWORD, existing.passwordHash)) {
       existing.passwordHash = bcrypt.hashSync(DEMO_PASSWORD, 10);
     }
     if (!existing) {

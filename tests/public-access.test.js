@@ -82,7 +82,7 @@ function exitOf(env) {
 }
 
 test('o servidor não abre para outras pessoas sem segredos próprios', async () => {
-  for (const exposure of [{ NODE_ENV: 'production' }, { HOST: '0.0.0.0' }, { VERCEL: '1' }]) {
+  for (const exposure of [{ NODE_ENV: 'production' }, { HOST: '0.0.0.0' }]) {
     for (const [env, missing] of [
       [{}, /SESSION_SECRET.*DEMO_PASSWORD/s],
       [{ SESSION_SECRET: 'curto', DEMO_PASSWORD: PASSWORD }, /SESSION_SECRET/],
@@ -93,6 +93,30 @@ test('o servidor não abre para outras pessoas sem segredos próprios', async ()
       assert.match(result.output, missing, JSON.stringify({ ...exposure, ...env }));
     }
   }
+});
+
+test('na Vercel, configurar só uma das variáveis não abre a demonstração', async () => {
+  for (const [env, missing] of [
+    [{ SESSION_SECRET: SECRET }, /DEMO_PASSWORD/],
+    [{ DEMO_PASSWORD: PASSWORD }, /SESSION_SECRET/],
+    [{ SESSION_SECRET: SECRET, DEMO_PASSWORD: '123456' }, /DEMO_PASSWORD/]
+  ]) {
+    const result = await exitOf({ VERCEL: '1', ...env });
+    assert.notEqual(result.code, 0, JSON.stringify(env));
+    assert.match(result.output, missing);
+  }
+});
+
+test('na Vercel sem variáveis a demonstração abre com a senha padrão', async t => {
+  const open = { vercel: true, env: { SESSION_SECRET: '', DEMO_PASSWORD: '' } };
+  const first = await startExposed(t, open);
+  const second = await startExposed(t, open);
+  const login = await first.login('ADMIN', '123456');
+  assert.equal(login.status, 200);
+  assert.match(login.cookies.join(' '), /Secure/i);
+  assert.equal((await second.request('/api/me', { cookie: login.cookie })).status, 200);
+  assert.equal((await second.request('/api/auth/demo-admin-shortcut', { method: 'POST' })).status, 404);
+  assert.equal((await second.request('/api/calls/latest')).status, 401);
 });
 
 test('em produção a senha padrão não entra e o cookie chega por trás do proxy', async t => {
@@ -114,6 +138,7 @@ test('na Vercel os dados vão para a pasta temporária e a sessão vale em qualq
   const login = await first.login('ATENDIMENTO');
   assert.equal(login.status, 200);
   assert.match(login.cookies.join('\n'), /Secure/i);
+  assert.equal((await first.login('ADMIN', '123456')).status, 401, 'com variáveis, a senha padrão não entra');
   const elsewhere = await second.request('/api/me', { cookie: login.cookie });
   assert.equal(elsewhere.status, 200);
   assert.equal(elsewhere.data.user.username, 'ATENDIMENTO');
