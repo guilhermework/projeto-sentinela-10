@@ -83,16 +83,16 @@ http://localhost:3000/tv
 A versão na Vercel é **temporária**: os dados ficam em uma pasta descartável, podem sumir a qualquer momento e variar entre um acesso e outro. Use somente dados fictícios.
 
 1. Em [vercel.com/new](https://vercel.com/new), importe este repositório.
-2. Em **Environment Variables**, crie:
+2. Para uma **demonstração aberta**, não precisa configurar nada: qualquer pessoa entra com os usuários da tabela abaixo e a senha `123456`, inclusive como Admin. Para **proteger o acesso**, crie as duas variáveis em **Environment Variables**:
    - `SESSION_SECRET`: texto aleatório com 32 caracteres ou mais. Para gerar: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`
    - `DEMO_PASSWORD`: senha das contas de demonstração, com 10 caracteres ou mais.
-3. Clique em **Deploy**. Sem as duas variáveis, o sistema não inicia.
+3. Clique em **Deploy**. Se apenas uma das duas variáveis existir, o sistema não inicia.
 
 Quem souber a senha entra com os usuários da tabela abaixo.
 
 ### Segurança de acesso
 
-- A senha `123456` vale somente no computador local. Com `NODE_ENV=production`, na Vercel ou com `HOST` diferente de `127.0.0.1`, as duas variáveis acima são obrigatórias.
+- A senha `123456` vale no computador local e na demonstração aberta da Vercel. Com `NODE_ENV=production` fora da Vercel, ou com `HOST` diferente de `127.0.0.1`, as duas variáveis acima são obrigatórias.
 - Rodando localmente, o servidor atende apenas o próprio computador.
 - Após 10 senhas erradas na mesma conta (ou 50 no mesmo endereço), o login é bloqueado por 15 minutos. O limite é contado por instância do servidor.
 - A TV (`/tv`) exige que um profissional assistencial esteja logado no mesmo navegador e mostra o nome abreviado.
