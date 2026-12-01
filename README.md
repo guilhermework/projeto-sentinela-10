@@ -70,7 +70,7 @@ Para verificar as permissões de cadastro sem alterar o banco do projeto, execut
 
 Para uma apresentação no seu próprio computador, execute `npm run demo` no terminal ou abra `INICIAR-WINDOWS.bat`. Na tela de login, pressione **Ctrl + Alt + A**: o sistema entra automaticamente no painel Admin sem pedir senha.
 
-Esse atalho só é habilitado no modo demonstrativo e em conexões locais (`localhost`/`127.0.0.1`). Ele permanece desativado com `npm start` e em produção. **Nunca use dados reais de pacientes nesse modo.**
+No computador local, o atalho só é habilitado no modo demonstrativo e em conexões locais (`localhost`/`127.0.0.1`), e permanece desativado com `npm start`. Na demonstração aberta da Vercel ele também funciona; definir `DEMO_PASSWORD` o desliga. **Nunca use dados reais de pacientes nesses modos.**
 
 A TV de chamada fica em:
 
