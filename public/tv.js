@@ -7,7 +7,6 @@ function updateClock() {
 async function loadCalls() {
   try {
     const res = await fetch('/api/calls/latest');
-    if (res.status === 401 || res.status === 403) return showAccessNotice();
     if (!res.ok) return;
     const calls = await res.json();
     const current = calls[0];
@@ -24,15 +23,6 @@ async function loadCalls() {
     const recent = calls.slice(1,5);
     document.getElementById('recent-list').innerHTML = recent.length ? recent.map(c => `<div class="recent-item"><strong>${escapeHtml(c.code)}</strong><span>${escapeHtml(c.patientName)}</span><b>${escapeHtml(c.destination)}</b></div>`).join('') : '<div class="recent-item"><span>Nenhuma chamada anterior.</span></div>';
   } catch {}
-}
-
-// A TV usa o acesso de quem está logado no mesmo navegador.
-function showAccessNotice() {
-  lastCallId = null;
-  document.getElementById('call-name').textContent = 'Entre no SENTINELA neste navegador';
-  document.getElementById('call-code').textContent = '—';
-  document.getElementById('call-destination').textContent = 'para exibir as chamadas';
-  document.getElementById('recent-list').innerHTML = '';
 }
 
 function escapeHtml(v=''){return String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}

@@ -1329,6 +1329,8 @@ function phoneMask(v){let x=v.replace(/\D/g,'').slice(0,11); if(x.length<=10)ret
 async function showDemoBanner() {
   const config = await api('/api/config').catch(() => null);
   $('#demo-banner').classList.toggle('hidden', !config?.temporaryData);
+  // Com senha própria, as contas de demonstração mostradas na tela não valem.
+  $('#demo-accounts').classList.toggle('hidden', config?.defaultPassword === false);
 }
 
 async function boot() {
