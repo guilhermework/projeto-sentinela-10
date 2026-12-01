@@ -56,10 +56,10 @@ async function startExposed(t, { vercel = false, env = {}, db } = {}) {
   assert.ok(ready, 'servidor exposto deve iniciar');
 
   // Guarda cookies como um navegador faria atrás de um proxy HTTPS.
-  async function request(url, { method = 'GET', body, cookie } = {}) {
+  async function request(url, { method = 'GET', body, cookie, headers: extra = {} } = {}) {
     const response = await fetch(`${base}${url}`, {
       method,
-      headers: { 'X-Forwarded-Proto': 'https', ...(body ? { 'Content-Type': 'application/json' } : {}), ...(cookie ? { Cookie: cookie } : {}) },
+      headers: { 'X-Forwarded-Proto': 'https', ...extra, ...(body ? { 'Content-Type': 'application/json' } : {}), ...(cookie ? { Cookie: cookie } : {}) },
       body: body ? JSON.stringify(body) : undefined
     });
     const cookies = response.headers.getSetCookie();
@@ -67,7 +67,9 @@ async function startExposed(t, { vercel = false, env = {}, db } = {}) {
   }
   const login = (username, password = PASSWORD, cookie) => request('/api/auth/professional-login', { method: 'POST', body: { username, password }, cookie });
   const readDb = async () => JSON.parse(await readFile(path.join(dataDir, 'db.json'), 'utf8'));
-  return { request, login, readDb, dataDir };
+  // O atalho é chamado pelo navegador com a origem da própria página.
+  const shortcut = (origin = `https://127.0.0.1:${port}`, site = 'same-origin') => request('/api/auth/demo-admin-shortcut', { method: 'POST', headers: { Origin: origin, 'Sec-Fetch-Site': site } });
+  return { request, login, shortcut, readDb, dataDir };
 }
 
 function exitOf(env) {
@@ -108,9 +110,28 @@ test('na Vercel sem variáveis a demonstração abre com a senha padrão', async
   assert.equal(login.status, 200);
   assert.match(login.cookies.join(' '), /Secure/i);
   assert.equal((await second.request('/api/me', { cookie: login.cookie })).status, 200);
-  assert.equal((await second.request('/api/auth/demo-admin-shortcut', { method: 'POST' })).status, 404);
   assert.equal((await second.request('/api/calls/latest')).status, 200);
   assert.deepEqual((await second.request('/api/config')).data, { temporaryData: true, defaultPassword: true });
+});
+
+test('na demonstração aberta da Vercel o atalho entra como Admin, só a partir da própria página', async t => {
+  const open = { vercel: true, env: { SESSION_SECRET: '', DEMO_PASSWORD: '' } };
+  const first = await startExposed(t, open);
+  const second = await startExposed(t, open);
+  const entered = await first.shortcut();
+  assert.equal(entered.status, 200);
+  assert.equal(entered.data.user.role, 'admin');
+  assert.equal(entered.data.user.passwordHash, undefined);
+  assert.equal((await second.request('/api/professionals', { cookie: entered.cookie })).status, 200);
+  assert.equal((await first.shortcut('https://outro-site.example', 'cross-site')).status, 403);
+  assert.equal((await first.shortcut('https://outro-site.example', 'same-origin')).status, 403);
+});
+
+test('com senha própria o atalho fica desligado na Vercel e em produção', async t => {
+  for (const vercel of [true, false]) {
+    const server = await startExposed(t, { vercel, env: { DEMO_ADMIN_SHORTCUT: '1' } });
+    assert.equal((await server.shortcut()).status, 404, `vercel: ${vercel}`);
+  }
 });
 
 test('em produção a senha padrão não entra e o cookie chega por trás do proxy', async t => {

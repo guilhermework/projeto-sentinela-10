@@ -481,18 +481,23 @@ app.post('/api/auth/professional-login', async (req, res) => {
   res.json({ user: publicProfessional(prof) });
 });
 
-// Atalho exclusivo do protótipo local. Nunca habilitar em uma implantação pública.
+// Atalho de apresentação (Ctrl+Alt+A): entra como Admin sem senha.
+// Vale no computador local com `npm run demo` e na demonstração aberta da Vercel. Com senha própria, não vale na internet.
 app.post('/api/auth/demo-admin-shortcut', async (req, res) => {
-  if (process.env.DEMO_ADMIN_SHORTCUT !== '1' || isHttpsDeploy) {
+  const openOnline = isVercel && usesDefaultPassword;
+  const localDemo = process.env.DEMO_ADMIN_SHORTCUT === '1' && !isHttpsDeploy;
+  if (!openOnline && !localDemo) {
     return res.status(404).json({ error: 'Atalho de demonstração indisponível.' });
   }
   const loopback = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
   const host = String(req.get('host') || '');
   const validHost = /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host);
   const origin = req.get('origin');
-  const sameOrigin = !origin || origin === `http://${host}`;
+  const sameOrigin = !origin || origin === `${openOnline ? 'https' : 'http'}://${host}`;
   const fetchSite = req.get('sec-fetch-site');
-  if (!loopback || !validHost || !sameOrigin || (fetchSite && !['same-origin', 'none'].includes(fetchSite))) {
+  const allowedMachine = openOnline || (loopback && validHost);
+  // A checagem de origem impede que outro site faça o visitante entrar sem querer.
+  if (!allowedMachine || !sameOrigin || (fetchSite && !['same-origin', 'none'].includes(fetchSite))) {
     return res.status(403).json({ error: 'Atalho permitido apenas no navegador local.' });
   }
 

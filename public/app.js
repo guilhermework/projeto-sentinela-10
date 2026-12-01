@@ -1003,7 +1003,7 @@ function bindStaticEvents() {
       await navigate('admin-home');
       toast('Modo de demonstração: acesso Admin aberto.', 'success');
     } catch {
-      toast('Acesso direto disponível apenas no computador local, iniciado com npm run demo.', 'error');
+      toast('Acesso direto indisponível nesta instalação.', 'error');
     }
   });
   $('#modal-close').addEventListener('click', closeModal);
