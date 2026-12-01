@@ -6,9 +6,9 @@ const { tmpdir, networkInterfaces } = require('node:os');
 const { existsSync, readFileSync } = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
-const vm = require('node:vm');
 const bcrypt = require('bcryptjs');
 const { startServer, cpf } = require('./helpers');
+const { loadApp } = require('./load-app');
 
 const root = path.resolve(__dirname, '..');
 const SECRET = 'segredo-somente-para-testes-com-mais-de-32-caracteres';
@@ -81,29 +81,22 @@ function exitOf(env) {
   });
 }
 
-test('o servidor não abre para outras pessoas sem segredos próprios', async () => {
-  for (const exposure of [{ NODE_ENV: 'production' }, { HOST: '0.0.0.0' }]) {
-    for (const [env, missing] of [
-      [{}, /SESSION_SECRET.*DEMO_PASSWORD/s],
-      [{ SESSION_SECRET: 'curto', DEMO_PASSWORD: PASSWORD }, /SESSION_SECRET/],
-      [{ SESSION_SECRET: SECRET, DEMO_PASSWORD: '123456' }, /DEMO_PASSWORD/]
-    ]) {
-      const result = await exitOf({ ...exposure, ...env });
-      assert.notEqual(result.code, 0, JSON.stringify(exposure));
-      assert.match(result.output, missing, JSON.stringify({ ...exposure, ...env }));
-    }
-  }
+test('sem variáveis o sistema abre em produção com a senha de demonstração', async t => {
+  const server = await startExposed(t, { env: { SESSION_SECRET: '', DEMO_PASSWORD: '' } });
+  assert.equal((await server.login('ADMIN', '123456')).status, 200);
 });
 
-test('na Vercel, configurar só uma das variáveis não abre a demonstração', async () => {
-  for (const [env, missing] of [
-    [{ SESSION_SECRET: SECRET }, /DEMO_PASSWORD/],
-    [{ DEMO_PASSWORD: PASSWORD }, /SESSION_SECRET/],
-    [{ SESSION_SECRET: SECRET, DEMO_PASSWORD: '123456' }, /DEMO_PASSWORD/]
-  ]) {
-    const result = await exitOf({ VERCEL: '1', ...env });
-    assert.notEqual(result.code, 0, JSON.stringify(env));
-    assert.match(result.output, missing);
+test('a proteção opcional por senha própria exige as duas variáveis fortes', async () => {
+  for (const exposure of [{ NODE_ENV: 'production' }, { VERCEL: '1' }]) {
+    for (const [env, missing] of [
+      [{ DEMO_PASSWORD: PASSWORD }, /SESSION_SECRET/],
+      [{ DEMO_PASSWORD: PASSWORD, SESSION_SECRET: 'curto' }, /SESSION_SECRET/],
+      [{ DEMO_PASSWORD: 'curta', SESSION_SECRET: SECRET }, /DEMO_PASSWORD/]
+    ]) {
+      const result = await exitOf({ ...exposure, ...env });
+      assert.notEqual(result.code, 0, JSON.stringify({ ...exposure, ...env }));
+      assert.match(result.output, missing);
+    }
   }
 });
 
@@ -116,7 +109,8 @@ test('na Vercel sem variáveis a demonstração abre com a senha padrão', async
   assert.match(login.cookies.join(' '), /Secure/i);
   assert.equal((await second.request('/api/me', { cookie: login.cookie })).status, 200);
   assert.equal((await second.request('/api/auth/demo-admin-shortcut', { method: 'POST' })).status, 404);
-  assert.equal((await second.request('/api/calls/latest')).status, 401);
+  assert.equal((await second.request('/api/calls/latest')).status, 200);
+  assert.deepEqual((await second.request('/api/config')).data, { temporaryData: true, defaultPassword: true });
 });
 
 test('em produção a senha padrão não entra e o cookie chega por trás do proxy', async t => {
@@ -149,25 +143,14 @@ test('na Vercel os dados vão para a pasta temporária e a sessão vale em qualq
   const out = await second.request('/api/auth/logout', { method: 'POST', cookie: login.cookie });
   assert.equal(out.status, 200);
   assert.match(out.cookies.join('\n'), /sentinela=;.*expires=Thu, 01 Jan 1970/i);
-  assert.deepEqual((await first.request('/api/config')).data, { temporaryData: true });
+  assert.deepEqual((await first.request('/api/config')).data, { temporaryData: true, defaultPassword: false });
 });
 
-test('tentativas repetidas de senha são bloqueadas', async t => {
+test('várias senhas erradas não bloqueiam o login', async t => {
   const { request } = await startServer(t);
-  const attempt = (username, password) => request('/api/auth/professional-login', { method: 'POST', body: { username, password } });
-  for (let i = 0; i < 10; i++) assert.equal((await attempt('ADMIN', `errada${i}`)).status, 401);
-  assert.equal((await attempt('ADMIN', 'errada')).status, 429);
-  assert.equal((await attempt('ADMIN', '123456')).status, 429, 'nem a senha certa passa durante o bloqueio');
-  assert.equal((await attempt('MEDICO', '123456')).status, 200, 'outra conta continua liberada');
-  const burst = await Promise.all(Array.from({ length: 60 }, (_, i) => attempt(`ALEATORIO${i}`, 'x')));
-  assert.ok(burst.some(r => r.status === 429), 'muitos usuários a partir do mesmo endereço também são contidos');
-});
-
-test('logins corretos não consomem o limite', async t => {
-  const { request } = await startServer(t);
-  for (let i = 0; i < 25; i++) {
-    assert.equal((await request('/api/auth/professional-login', { method: 'POST', body: { username: 'ADMIN', password: '123456' } })).status, 200, `login ${i}`);
-  }
+  const attempt = password => request('/api/auth/professional-login', { method: 'POST', body: { username: 'ADMIN', password } });
+  for (let i = 0; i < 60; i++) assert.equal((await attempt(`errada${i}`)).status, 401, `tentativa ${i}`);
+  assert.equal((await attempt('123456')).status, 200);
 });
 
 test('cada login troca o identificador de sessão', async t => {
@@ -180,18 +163,17 @@ test('cada login troca o identificador de sessão', async t => {
   assert.equal((await request('/api/me', { cookie: first.cookie })).status, 401);
 });
 
-test('a TV exige acesso e mostra apenas o nome abreviado', async t => {
+test('a TV mostra as chamadas sem login e com o nome completo', async t => {
   const { request, login } = await startServer(t);
   const staff = await login('ATENDIMENTO');
   const patient = await request('/api/patients', { method: 'POST', cookie: staff, body: { name: 'Maria Aparecida de Teste Nascimento', cpf: cpf(2) } });
   await request('/api/calls', { method: 'POST', cookie: staff, body: { patientId: patient.data.id, destination: 'Consultório 01' } });
-  assert.equal((await request('/api/calls/latest')).status, 401);
-  assert.equal((await request('/api/calls/latest', { cookie: await login('ALMOXARIFADO') })).status, 403);
-  const calls = await request('/api/calls/latest', { cookie: staff });
-  assert.equal(calls.status, 200);
-  assert.deepEqual(Object.keys(calls.data[0]).sort(), ['calledAt', 'code', 'destination', 'id', 'patientName']);
-  assert.equal(calls.data[0].patientName, 'Maria N.');
-  assert.deepEqual((await request('/api/config')).data, { temporaryData: false });
+  for (const cookie of [undefined, await login('ALMOXARIFADO')]) {
+    const calls = await request('/api/calls/latest', { cookie });
+    assert.equal(calls.status, 200);
+    assert.equal(calls.data[0].patientName, 'Maria Aparecida de Teste Nascimento');
+  }
+  assert.deepEqual((await request('/api/config')).data, { temporaryData: false, defaultPassword: true });
 });
 
 test('requisições malformadas não expõem o servidor', async t => {
@@ -218,7 +200,7 @@ test('JSON quebrado devolve erro simples e as respostas trazem cabeçalhos de pr
   assert.equal(response.headers.get('cache-control'), 'no-store');
 });
 
-test('por padrão o servidor local só atende o próprio computador', async t => {
+test('o servidor local atende outros aparelhos da rede', async t => {
   const external = Object.values(networkInterfaces()).flat().find(i => i && i.family === 'IPv4' && !i.internal);
   if (!external) return t.skip('sem interface de rede');
   const temp = await mkdtemp(path.join(tmpdir(), 'sentinela-local-'));
@@ -231,7 +213,7 @@ test('por padrão o servidor local só atende o próprio computador', async t =>
     if (!ready) await new Promise(resolve => setTimeout(resolve, 100));
   }
   assert.ok(ready);
-  await assert.rejects(fetch(`http://${external.address}:${port}/api/doctors`, { signal: AbortSignal.timeout(2000) }));
+  assert.equal((await fetch(`http://${external.address}:${port}/api/doctors`, { signal: AbortSignal.timeout(2000) })).status, 200);
 });
 
 test('os médicos de demonstração não usam números de registro com aparência real', async t => {
@@ -244,17 +226,18 @@ test('os médicos de demonstração não usam números de registro com aparênci
   }
 });
 
-test('a tela de login não divulga senhas e a TV explica quando falta acesso', async () => {
+test('a tela de login mostra as contas de demonstração', () => {
   const html = readFileSync(path.join(root, 'public/index.html'), 'utf8');
-  assert.doesNotMatch(html, /123456/);
+  for (const user of ['MEDICO', 'ATENDIMENTO', 'TRIAGEM', 'ALMOXARIFADO', 'ADMIN']) assert.ok(html.includes(`${user} / 123456`), user);
   assert.match(html, /id="demo-banner"[^>]*hidden/);
-  const elements = {};
-  const context = vm.createContext({
-    document: { getElementById: id => (elements[id] ||= { textContent: '', innerHTML: '', classList: { add() {}, remove() {} } }) },
-    fetch: async () => ({ ok: false, status: 401, json: async () => ({ error: 'Não autenticado.' }) }),
-    setInterval() {}, Intl
-  });
-  vm.runInContext(readFileSync(path.join(root, 'public/tv.js'), 'utf8'), context);
-  await vm.runInContext('loadCalls()', context);
-  assert.match(elements['call-name'].textContent, /Entre no SENTINELA/);
+});
+
+test('as contas de demonstração somem quando há senha própria', async () => {
+  for (const [defaultPassword, hidden] of [[true, false], [false, true]]) {
+    const app = loadApp({ '/api/config': { body: { temporaryData: true, defaultPassword } } });
+    const toggles = {};
+    app.run(`document.querySelector('#demo-accounts')`).classList.toggle = (name, force) => { toggles[name] = force; };
+    await app.run('showDemoBanner()');
+    assert.equal(toggles.hidden, hidden, `senha padrão: ${defaultPassword}`);
+  }
 });

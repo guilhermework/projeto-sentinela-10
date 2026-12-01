@@ -83,20 +83,18 @@ http://localhost:3000/tv
 A versão na Vercel é **temporária**: os dados ficam em uma pasta descartável, podem sumir a qualquer momento e variar entre um acesso e outro. Use somente dados fictícios.
 
 1. Em [vercel.com/new](https://vercel.com/new), importe este repositório.
-2. Para uma **demonstração aberta**, não precisa configurar nada: qualquer pessoa entra com os usuários da tabela abaixo e a senha `123456`, inclusive como Admin. Para **proteger o acesso**, crie as duas variáveis em **Environment Variables**:
-   - `SESSION_SECRET`: texto aleatório com 32 caracteres ou mais. Para gerar: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`
-   - `DEMO_PASSWORD`: senha das contas de demonstração, com 10 caracteres ou mais.
-3. Clique em **Deploy**. Se apenas uma das duas variáveis existir, o sistema não inicia.
+2. Clique em **Deploy**. Não precisa configurar nada: a demonstração abre com os usuários da tabela abaixo e a senha `123456`, mostrados na tela de login.
 
-Quem souber a senha entra com os usuários da tabela abaixo.
+### Proteger o acesso (opcional)
 
-### Segurança de acesso
+Sem configuração, **qualquer pessoa** com o endereço entra, inclusive como Admin, e a TV (`/tv`) mostra os nomes completos sem login. Use somente dados fictícios.
 
-- A senha `123456` vale no computador local e na demonstração aberta da Vercel. Com `NODE_ENV=production` fora da Vercel, ou com `HOST` diferente de `127.0.0.1`, as duas variáveis acima são obrigatórias.
-- Rodando localmente, o servidor atende apenas o próprio computador.
-- Após 10 senhas erradas na mesma conta (ou 50 no mesmo endereço), o login é bloqueado por 15 minutos. O limite é contado por instância do servidor.
-- A TV (`/tv`) exige que um profissional assistencial esteja logado no mesmo navegador e mostra o nome abreviado.
-- Na Vercel, sair apaga o cookie do navegador, mas uma cópia dele continuaria válida até expirar (8 horas).
+Para exigir uma senha própria, crie em **Environment Variables** e publique de novo:
+
+- `SESSION_SECRET`: texto aleatório com 32 caracteres ou mais. Para gerar: `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`
+- `DEMO_PASSWORD`: senha das contas de demonstração, com 10 caracteres ou mais.
+
+A senha própria não protege a TV nem limita tentativas de login. Na Vercel, sair apaga o cookie do navegador, mas uma cópia dele continuaria válida até expirar (8 horas).
 
 ## Logins profissionais de demonstração
 

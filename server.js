@@ -10,23 +10,18 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const isVercel = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
 const isHttpsDeploy = isVercel || process.env.NODE_ENV === 'production';
-const HOST = process.env.HOST || (isHttpsDeploy ? '0.0.0.0' : '127.0.0.1');
-// Se outras pessoas podem alcançar o sistema, ele exige segredos próprios e não aceita a senha padrão.
-const isExposed = isHttpsDeploy || !['127.0.0.1', 'localhost', '::1'].includes(HOST);
 const DEFAULT_PASSWORD = '123456';
-// Demonstração aberta: na Vercel, sem nenhuma das duas variáveis, qualquer pessoa entra com a senha padrão.
-// Só serve para dados fictícios. Definir as duas variáveis volta a proteger o acesso.
-const isOpenDemo = isVercel && !process.env.DEMO_PASSWORD && !process.env.SESSION_SECRET;
-const usesDefaults = !isExposed || isOpenDemo;
-const DEMO_PASSWORD = usesDefaults ? DEFAULT_PASSWORD : String(process.env.DEMO_PASSWORD || '');
-// Com a senha pública, a chave fixa não abre nada que já não esteja aberto.
-const SESSION_SECRET = process.env.SESSION_SECRET || (usesDefaults ? 'chave-publica-sem-valor-de-segredo' : '');
+// Demonstração para apresentação: sem variáveis, qualquer pessoa entra com a senha padrão.
+// Para proteger o acesso, defina DEMO_PASSWORD (10+ caracteres) e SESSION_SECRET (32+ caracteres).
+const DEMO_PASSWORD = process.env.DEMO_PASSWORD || DEFAULT_PASSWORD;
+const usesDefaultPassword = DEMO_PASSWORD === DEFAULT_PASSWORD;
+const SESSION_SECRET = process.env.SESSION_SECRET || 'chave-publica-sem-valor-de-segredo';
 
-if (!usesDefaults) {
+if (!usesDefaultPassword) {
   const missing = [];
-  if (SESSION_SECRET.length < 32) missing.push('SESSION_SECRET (mínimo de 32 caracteres)');
+  if ((process.env.SESSION_SECRET || '').length < 32) missing.push('SESSION_SECRET (mínimo de 32 caracteres)');
   if (DEMO_PASSWORD.length < 10) missing.push('DEMO_PASSWORD (mínimo de 10 caracteres)');
-  if (missing.length) throw new Error(`Defina antes de abrir o sistema para outras pessoas: ${missing.join(' e ')}.`);
+  if (missing.length) throw new Error(`Para usar uma senha própria, defina: ${missing.join(' e ')}.`);
 }
 
 // Na Vercel só a pasta temporária aceita gravação, e o conteúdo dela é descartado de tempos em tempos.
@@ -79,24 +74,6 @@ function endSession(req) {
     return Promise.resolve();
   }
   return new Promise(resolve => req.session.destroy(() => resolve()));
-}
-
-// Limite de tentativas de login, contado por instância.
-const LOGIN_WINDOW_MS = 15 * 60 * 1000;
-const LOGIN_LIMIT_PER_ACCOUNT = 10;
-const LOGIN_LIMIT_PER_ADDRESS = 50;
-const loginAttempts = new Map();
-
-function countLoginAttempt(key, limit) {
-  const now = Date.now();
-  if (loginAttempts.size > 5000) {
-    for (const [other, entry] of loginAttempts) if (entry.resetAt <= now) loginAttempts.delete(other);
-  }
-  let entry = loginAttempts.get(key);
-  if (!entry || entry.resetAt <= now) entry = { count: 0, resetAt: now + LOGIN_WINDOW_MS };
-  entry.count += 1;
-  loginAttempts.set(key, entry);
-  return entry.count > limit;
 }
 
 function nowIso() {
@@ -298,12 +275,6 @@ function consumeBatches(db, item, amount) {
   }
 }
 
-// A TV fica em sala de espera: só o necessário para a pessoa se reconhecer.
-function shortName(name) {
-  const parts = String(name || '').trim().split(/\s+/);
-  return parts.length > 1 ? `${parts[0]} ${parts.at(-1)[0]}.` : parts[0];
-}
-
 function audit(db, req, action, relatedId = null, details = null) {
   db.auditLogs.push({
     id: uid('log'),
@@ -396,7 +367,7 @@ function initializeDb() {
   ];
   for (const u of demoUsers) {
     const existing = db.professionals.find(p => p.username === u.username);
-    if (existing && !usesDefaults && bcrypt.compareSync(DEFAULT_PASSWORD, existing.passwordHash)) {
+    if (existing && !usesDefaultPassword && bcrypt.compareSync(DEFAULT_PASSWORD, existing.passwordHash)) {
       existing.passwordHash = bcrypt.hashSync(DEMO_PASSWORD, 10);
     }
     if (!existing) {
@@ -497,18 +468,9 @@ initializeDb();
 app.post('/api/auth/professional-login', async (req, res) => {
   const username = String(req.body.username || '').trim().toUpperCase();
   const password = String(req.body.password || '');
-  const accountKey = `${req.ip}|${username.slice(0, 64)}`;
-  const blocked = [countLoginAttempt(req.ip, LOGIN_LIMIT_PER_ADDRESS), countLoginAttempt(accountKey, LOGIN_LIMIT_PER_ACCOUNT)].some(Boolean);
-  if (blocked) {
-    return res.status(429).set('Retry-After', String(LOGIN_WINDOW_MS / 1000)).json({ error: 'Muitas tentativas. Aguarde 15 minutos e tente novamente.' });
-  }
   const candidate = readDb().professionals.find(p => p.username === username && p.active !== false);
   const passwordOk = candidate && await bcrypt.compare(password, candidate.passwordHash);
   if (!passwordOk) return res.status(401).json({ error: 'Usuário ou senha inválidos.' });
-  // Logins corretos não consomem o limite.
-  loginAttempts.delete(accountKey);
-  const address = loginAttempts.get(req.ip);
-  if (address) address.count -= 1;
   await startSession(req, { id: candidate.id, role: candidate.role, type: 'professional' });
   // O banco só é lido para gravação depois dos awaits; uma cópia anterior apagaria gravações feitas nesse intervalo.
   const db = readDb();
@@ -521,7 +483,7 @@ app.post('/api/auth/professional-login', async (req, res) => {
 
 // Atalho exclusivo do protótipo local. Nunca habilitar em uma implantação pública.
 app.post('/api/auth/demo-admin-shortcut', async (req, res) => {
-  if (process.env.DEMO_ADMIN_SHORTCUT !== '1' || isExposed) {
+  if (process.env.DEMO_ADMIN_SHORTCUT !== '1' || isHttpsDeploy) {
     return res.status(404).json({ error: 'Atalho de demonstração indisponível.' });
   }
   const loopback = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
@@ -553,7 +515,7 @@ app.post('/api/auth/logout', requireAuth, async (req, res) => {
   res.json({ ok: true });
 });
 
-app.get('/api/config', (_req, res) => res.json({ temporaryData: isVercel }));
+app.get('/api/config', (_req, res) => res.json({ temporaryData: isVercel, defaultPassword: usesDefaultPassword }));
 
 app.get('/api/me', requireAuth, (req, res) => {
   const db = readDb();
@@ -1045,9 +1007,9 @@ app.post('/api/calls', allowRoles('medico','atendimento','admin'), (req, res) =>
   res.status(201).json(call);
 });
 
-app.get('/api/calls/latest', allowRoles(...CARE_ROLES), (req, res) => {
+app.get('/api/calls/latest', (req, res) => {
   const db = readDb();
-  res.json(db.calls.slice(0, 8).map(({ id, code, patientName, destination, calledAt }) => ({ id, code, patientName: shortName(patientName), destination, calledAt })));
+  res.json(db.calls.slice(0, 8));
 });
 
 app.post('/api/prescriptions', allowRoles('medico','admin'), (req, res) => {
@@ -1392,7 +1354,7 @@ app.use((error, _req, res, next) => {
 module.exports = app;
 
 // Na Vercel quem recebe as requisições é a própria plataforma.
-if (!isVercel) app.listen(PORT, HOST, () => {
+if (!isVercel) app.listen(PORT, () => {
   console.log(`SENTINELA HMV disponível em http://localhost:${PORT}`);
-  if (!isExposed) console.log('Logins demo: MEDICO / 123456 | ATENDIMENTO / 123456 | TRIAGEM / 123456 | ALMOXARIFADO / 123456 | ADMIN / 123456');
+  if (usesDefaultPassword) console.log('Logins demo: MEDICO / 123456 | ATENDIMENTO / 123456 | TRIAGEM / 123456 | ALMOXARIFADO / 123456 | ADMIN / 123456');
 });
