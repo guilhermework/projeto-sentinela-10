@@ -44,14 +44,15 @@ function init(prepare) {
     try {
       await client.query('CREATE TABLE IF NOT EXISTS sentinela_db (id INT PRIMARY KEY, data JSONB NOT NULL)');
       await client.query('BEGIN');
-      // Duas instâncias novas ao mesmo tempo não criam dados iniciais em dobro.
-      await client.query('SELECT pg_advisory_xact_lock(7461001)');
-      const { rows } = await client.query('SELECT data FROM sentinela_db WHERE id = 1');
-      const db = prepare(rows[0]?.data || null);
-      await client.query(
-        'INSERT INTO sentinela_db (id, data) VALUES (1, $1) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data',
-        [JSON.stringify(db)]
-      );
+      await client.query("INSERT INTO sentinela_db (id, data) VALUES (1, '{}') ON CONFLICT (id) DO NOTHING");
+      // Trava a linha como qualquer gravação: sem isso, uma instância nova podia ler o banco,
+      // outra gravar um cadastro, e a nova devolver a cópia antiga por cima, apagando-o.
+      const { rows } = await client.query('SELECT data FROM sentinela_db WHERE id = 1 FOR UPDATE');
+      const before = JSON.stringify(rows[0].data);
+      const after = JSON.stringify(prepare(JSON.parse(before)));
+      if (after !== before) {
+        await client.query('UPDATE sentinela_db SET data = $1 WHERE id = 1', [after]);
+      }
       await client.query('COMMIT');
     } catch (error) {
       await client.query('ROLLBACK').catch(() => {});
