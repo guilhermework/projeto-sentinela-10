@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
+const store = require('./db-store');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -84,11 +85,21 @@ function uid(prefix = 'id') {
   return `${prefix}_${crypto.randomBytes(6).toString('hex')}`;
 }
 
+// Com Postgres, ler e gravar usam a cópia do banco da requisição atual (ver db-store.js).
+// A cópia passa por JSON como no arquivo, então cada leitura devolve um objeto novo.
 function readDb() {
+  const ctx = store.current();
+  if (ctx) return JSON.parse(JSON.stringify(ctx.db));
   return JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
 }
 
 function writeDb(db) {
+  const ctx = store.current();
+  if (ctx) {
+    ctx.db = JSON.parse(JSON.stringify(db));
+    ctx.dirty = true;
+    return;
+  }
   const tmp = `${DB_FILE}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(db, null, 2));
   fs.renameSync(tmp, DB_FILE);
@@ -333,8 +344,12 @@ function slotSet() {
 
 function initializeDb() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
-  if (!fs.existsSync(DB_FILE)) {
-    writeDb({
+  const db = fs.existsSync(DB_FILE) ? readDb() : emptyDb();
+  writeDb(prepareDb(db));
+}
+
+function emptyDb() {
+  return {
       professionals: [],
       patients: [],
       doctors: [],
@@ -351,10 +366,12 @@ function initializeDb() {
       results: [],
       notifications: [],
       auditLogs: []
-    });
-  }
+  };
+}
 
-  const db = readDb();
+// Completa o banco com coleções, usuários e cadastros de demonstração que faltarem.
+function prepareDb(db) {
+  db = db || emptyDb();
   const requiredArrays = ['professionals','patients','doctors','appointments','exams','examBookings','surgeryRequests','bloodDonations','triageRecords','queue','calls','prescriptions','medicalRecords','results','notifications','auditLogs','inventoryItems','inventoryBatches','inventoryMovements','inventoryRequests','suppliers','hospitalSectors','insuranceProviders','patientInsurances','billingRecords'];
   for (const key of requiredArrays) if (!Array.isArray(db[key])) db[key] = [];
 
@@ -460,10 +477,14 @@ function initializeDb() {
     if (!db.insuranceProviders.some(x => x.id === id)) db.insuranceProviders.push({ id,name,active:true,phone:'',email:'',notes:'Convênio demonstrativo' });
   }
 
-  writeDb(db);
+  return db;
 }
 
-initializeDb();
+if (store.enabled) {
+  app.use('/api', store.middleware(prepareDb));
+} else {
+  initializeDb();
+}
 
 app.post('/api/auth/professional-login', async (req, res) => {
   const username = String(req.body.username || '').trim().toUpperCase();

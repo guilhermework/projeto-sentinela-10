@@ -80,10 +80,15 @@ http://localhost:3000/tv
 
 ## Publicar uma demonstração na Vercel
 
-A versão na Vercel é **temporária**: os dados ficam em uma pasta descartável, podem sumir a qualquer momento e variar entre um acesso e outro. Use somente dados fictícios.
+Use somente dados fictícios.
 
 1. Em [vercel.com/new](https://vercel.com/new), importe este repositório.
-2. Clique em **Deploy**. Não precisa configurar nada: a demonstração abre com os usuários da tabela abaixo e a senha `123456`, mostrados na tela de login.
+2. Em **Storage**, crie um banco Postgres (Neon) e ligue-o ao projeto nos ambientes Production e Preview. A Vercel cria a variável `DATABASE_URL` sozinha.
+3. Faça o deploy. A demonstração abre com os usuários da tabela abaixo e a senha `123456`, mostrados na tela de login.
+
+Com `DATABASE_URL` (ou `POSTGRES_URL`), os dados ficam no Postgres, compartilhados por todas as instâncias. Na primeira requisição o sistema cria a tabela `sentinela_db` e os cadastros de demonstração.
+
+Sem essa variável, a versão na Vercel grava numa pasta descartável de cada instância: o que um setor cadastra pode não aparecer para o outro, e os dados somem a qualquer momento. No computador local, sem a variável, os dados ficam em `data/db.json`.
 
 ### Proteger o acesso (opcional)
 
